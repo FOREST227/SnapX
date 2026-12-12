@@ -194,8 +194,9 @@ final class SettingsLayoutTests: XCTestCase {
         _ = NSApplication.shared
         let state = AppState()
         defer { state.tearDown() }
-        let outputDirectory = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Build/SettingsPreviews")
+        let outputDirectory = ProcessInfo.processInfo.environment["SNAPX_PREVIEW_OUTPUT_DIR"]
+            .map { URL(fileURLWithPath: $0, isDirectory: true).appendingPathComponent("SettingsPreviews") }
+            ?? FileManager.default.temporaryDirectory.appendingPathComponent("SnapXTests/SettingsPreviews", isDirectory: true)
         try FileManager.default.createDirectory(at: outputDirectory, withIntermediateDirectories: true)
         for (name, colorScheme, appearance) in [
             ("light", ColorScheme.light, NSAppearance.Name.aqua),
@@ -213,8 +214,7 @@ final class SettingsLayoutTests: XCTestCase {
             XCTAssertLessThanOrEqual(host.fittingSize.width, 320, "Settings should not force horizontal scrolling")
             let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
             host.cacheDisplay(in: host.bounds, to: bitmap)
-            let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
-            try png.write(to: outputDirectory.appendingPathComponent("settings-\(name).png"))
+            try SnapshotEvidence.write(bitmap, to: outputDirectory.appendingPathComponent("settings-\(name).png"))
             host.frame.size.height = 600
             host.layoutSubtreeIfNeeded()
             XCTAssertLessThanOrEqual(host.fittingSize.width, 320)
@@ -230,10 +230,8 @@ final class SettingsLayoutTests: XCTestCase {
             XCTAssertLessThanOrEqual(mainSize.width, 320)
             mainWindow.setContentSize(mainSize)
             mainHost.layoutSubtreeIfNeeded()
-            let mainBitmap = try XCTUnwrap(mainHost.bitmapImageRepForCachingDisplay(in: mainHost.bounds))
-            mainHost.cacheDisplay(in: mainHost.bounds, to: mainBitmap)
-            try XCTUnwrap(mainBitmap.representation(using: .png, properties: [:]))
-                .write(to: outputDirectory.appendingPathComponent("main-\(name).png"))
+            try SnapshotEvidence.menu(state, scheme: colorScheme,
+                                      to: outputDirectory.appendingPathComponent("main-\(name).png"))
         }
     }
 }

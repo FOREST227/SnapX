@@ -59,7 +59,7 @@ Still requiring Windows-machine implementation and validation:
 
 The macOS app remains native Swift/AppKit/SwiftUI. The Windows implementation uses its own native host and platform services; it is not feature-complete and is not part of the macOS release build.
 
-The macOS capability interfaces are defined in [`PlatformContracts.swift`](../Sources/SnapX/PlatformContracts.swift). To inspect macOS-specific dependencies, run:
+To inspect macOS-specific dependencies across `Sources/SnapX/`, run:
 
 ```bash
 python3 Scripts/audit_platform_dependencies.py

@@ -1,13 +1,6 @@
 name: Build & Release
 
 on:
-  push:
-    tags:
-      - 'v*'
-    branches:
-      - main
-    paths:
-      - 'release/**/RELEASE.md'
   workflow_dispatch:
 
 concurrency:
@@ -19,25 +12,14 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Install Swift 6.2
-        run: |
-          curl -fLo swift.pkg "https://download.swift.org/swift-6.2-release/xcode/swift-6.2-RELEASE/swift-6.2-RELEASE-osx.pkg"
-          sudo installer -pkg swift.pkg -target /
-          export TOOLCHAINS=$(plutil -extract CFBundleIdentifier raw /Library/Developer/Toolchains/swift-6.2-RELEASE.xctoolchain/Info.plist)
-          echo "TOOLCHAINS=$TOOLCHAINS" >> "$GITHUB_ENV"
-          swift --version
-
-      - name: Run regression tests
-        run: |
-          swift test
-          bash Tests/local_signing.sh
-          bash Tests/universal_build.sh
+      - name: Validate isolated candidate
+        run: bash Scripts/isolated_ci.sh
 
       - name: Extract version from tag
         id: version
@@ -49,6 +31,8 @@ jobs:
             VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Packaging/SnapX-Info.plist)
             TAG="v$VERSION"
           fi
+          PLIST_VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Packaging/SnapX-Info.plist)
+          [[ "$TAG" == "v$PLIST_VERSION" && "$VERSION" == "$PLIST_VERSION" ]] || exit 1
           if git rev-parse --verify "refs/tags/$TAG" >/dev/null 2>&1; then
             EXISTING_SHA=$(git rev-list -n 1 "$TAG")
             if [[ "$EXISTING_SHA" != "$GITHUB_SHA" ]]; then
@@ -59,18 +43,6 @@ jobs:
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
-      - name: Update Info.plist version
-        id: plist
-        run: |
-          VERSION="${{ steps.version.outputs.version }}"
-          PLIST="Packaging/SnapX-Info.plist"
-          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$PLIST"
-          # Use tag number as build number (v0.1.0 -> 100, v1.2.3 -> 10203)
-          TAG="${{ steps.version.outputs.tag }}"
-          BUILD_NUM=$(echo "${TAG#v}" | awk -F. '{print $1 * 10000 + $2 * 100 + $3}')
-          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NUM" "$PLIST"
-          echo "build_num=$BUILD_NUM" >> "$GITHUB_OUTPUT"
-
       - name: Build arm64
         run: SNAPX_SIGNING_MODE=adhoc bash Scripts/build_app.sh arm64
 
@@ -79,6 +51,15 @@ jobs:
 
       - name: Build universal
         run: SNAPX_SIGNING_MODE=adhoc bash Scripts/build_app.sh universal
+
+      - name: Verify slices and retain symbols
+        run: |
+          bash Scripts/verify_bundle.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: debug-symbols
+          path: Build/Symbols/
+          if-no-files-found: error
 
       - name: Create DMGs and ZIPs
         id: artifacts
@@ -143,5 +124,5 @@ jobs:
             Build/SnapX-${{ steps.version.outputs.tag }}-universal.dmg
             Build/SnapX-${{ steps.version.outputs.tag }}-universal.zip
             Build/SHA256SUMS.txt
-          draft: false
+          draft: true
           prerelease: false

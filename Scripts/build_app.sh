@@ -65,36 +65,56 @@ build_app_bundle() {
   echo "$app_bundle"
 }
 
+preserve_symbols() {
+  local src="$1.dSYM"
+  if [[ -d "$src" ]]; then
+    mkdir -p "$OUTPUT_DIR/Symbols/$2"
+    ditto "$src" "$OUTPUT_DIR/Symbols/$2/SnapX.dSYM"
+  fi
+}
+
+# Match the package and bundle deployment target, not the host SDK default.
+minimum=$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$INFO_PLIST_TEMPLATE")
+[[ "$minimum" =~ ^[0-9]+([.][0-9]+){0,2}$ ]] || { echo "Invalid macOS deployment target" >&2; exit 65; }
+build_slice() {
+  local triple="$1-apple-macosx$minimum"
+  local args=(-c release --package-path "$PROJECT_ROOT" --triple "$triple" -Xswiftc -warnings-as-errors)
+  swift build "${args[@]}"
+  SLICE_BIN="$(swift build "${args[@]}" --show-bin-path)/$APP_NAME"
+}
+
 mkdir -p "$OUTPUT_DIR"
 
 case "$ARCH" in
   arm64)
     echo "Building for arm64..."
-    swift build -c release --package-path "$PROJECT_ROOT" --arch arm64
-    BIN="$(swift build -c release --show-bin-path --package-path "$PROJECT_ROOT" --arch arm64)/$APP_NAME"
+    build_slice arm64
+    BIN="$SLICE_BIN"
     build_app_bundle "arm64" "$BIN"
     ;;
 
   x86_64)
     echo "Building for x86_64..."
-    swift build -c release --package-path "$PROJECT_ROOT" --arch x86_64
-    BIN="$(swift build -c release --show-bin-path --package-path "$PROJECT_ROOT" --arch x86_64)/$APP_NAME"
+    build_slice x86_64
+    BIN="$SLICE_BIN"
     build_app_bundle "x86_64" "$BIN"
     ;;
 
   universal)
     echo "Building for arm64..."
-    swift build -c release --package-path "$PROJECT_ROOT" --arch arm64
-    ARM64_BIN="$(swift build -c release --show-bin-path --package-path "$PROJECT_ROOT" --arch arm64)/$APP_NAME"
+    build_slice arm64
+    ARM64_BIN="$SLICE_BIN"
     # Some Swift build systems share output paths across architectures. Preserve this slice now.
     ARM64_SLICE="$OUTPUT_DIR/$APP_NAME-arm64"
     cp "$ARM64_BIN" "$ARM64_SLICE"
+    preserve_symbols "$ARM64_BIN" arm64
 
     echo "Building for x86_64..."
-    swift build -c release --package-path "$PROJECT_ROOT" --arch x86_64
-    X86_64_BIN="$(swift build -c release --show-bin-path --package-path "$PROJECT_ROOT" --arch x86_64)/$APP_NAME"
+    build_slice x86_64
+    X86_64_BIN="$SLICE_BIN"
     X86_64_SLICE="$OUTPUT_DIR/$APP_NAME-x86_64"
     cp "$X86_64_BIN" "$X86_64_SLICE"
+    preserve_symbols "$X86_64_BIN" x86_64
 
     UNIVERSAL_BIN="$OUTPUT_DIR/$APP_NAME-universal"
     lipo -create "$ARM64_SLICE" "$X86_64_SLICE" -output "$UNIVERSAL_BIN"

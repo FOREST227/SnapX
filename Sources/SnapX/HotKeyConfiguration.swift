@@ -4,6 +4,8 @@ import Foundation
 enum CaptureShortcutAction: String, CaseIterable, Identifiable {
     case framed
     case display
+    case ocrCapture
+    case pasteToPin
     case history
 
     var id: String { rawValue }
@@ -14,6 +16,10 @@ enum CaptureShortcutAction: String, CaseIterable, Identifiable {
             "框选截图"
         case .display:
             "全屏截图"
+        case .ocrCapture:
+            "静默提字/扫码"
+        case .pasteToPin:
+            "剪贴板成钉"
         case .history:
             "截图历史"
         }
@@ -31,6 +37,10 @@ enum CaptureShortcutAction: String, CaseIterable, Identifiable {
             2
         case .history:
             3
+        case .pasteToPin:
+            4
+        case .ocrCapture:
+            5
         }
     }
 
@@ -40,12 +50,16 @@ enum CaptureShortcutAction: String, CaseIterable, Identifiable {
             HotKeyConfiguration(keyCode: UInt32(kVK_ANSI_S), modifiers: [.command, .shift])
         case .display:
             HotKeyConfiguration(keyCode: UInt32(kVK_ANSI_F), modifiers: [.command, .shift])
+        case .ocrCapture:
+            HotKeyConfiguration(keyCode: UInt32(kVK_ANSI_O), modifiers: [.command, .shift])
+        case .pasteToPin:
+            HotKeyConfiguration(keyCode: UInt32(kVK_ANSI_V), modifiers: [.command, .shift])
         case .history:
             HotKeyConfiguration(keyCode: UInt32(kVK_ANSI_H), modifiers: [.command, .shift])
         }
     }
 
-    var legacyDefaultConfiguration: HotKeyConfiguration {
+    var legacyDefaultConfiguration: HotKeyConfiguration? {
         switch self {
         case .framed:
             HotKeyConfiguration(keyCode: UInt32(kVK_ANSI_S), modifiers: [.control, .option])
@@ -53,6 +67,8 @@ enum CaptureShortcutAction: String, CaseIterable, Identifiable {
             HotKeyConfiguration(keyCode: UInt32(kVK_ANSI_F), modifiers: [.control, .option])
         case .history:
             HotKeyConfiguration(keyCode: UInt32(kVK_ANSI_H), modifiers: [.control, .option])
+        case .ocrCapture, .pasteToPin:
+            nil
         }
     }
 }

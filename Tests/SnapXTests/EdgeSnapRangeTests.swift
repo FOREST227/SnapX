@@ -5,18 +5,20 @@ import XCTest
 final class EdgeSnapRangeTests: XCTestCase {
     @MainActor func testDefaultAndPersistedRange() {
         _ = NSApplication.shared
-        let defaults = UserDefaults.standard
+        let suite = "SnapX.Tests." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
         let original = defaults.object(forKey: EdgeSnapRange.preferenceKey)
         defer {
             if let original { defaults.set(original, forKey: EdgeSnapRange.preferenceKey) }
             else { defaults.removeObject(forKey: EdgeSnapRange.preferenceKey) }
         }
         defaults.removeObject(forKey: EdgeSnapRange.preferenceKey)
-        let state = AppState()
+        let state = AppState(defaults: defaults)
         XCTAssertEqual(state.edgeSnappingRange, 16)
         state.setEdgeSnappingRange(24.4)
         XCTAssertEqual(state.edgeSnappingRange, 24)
-        XCTAssertEqual(AppState().edgeSnappingRange, 24)
+        XCTAssertEqual(AppState(defaults: defaults).edgeSnappingRange, 24)
         state.setEdgeSnappingRange(1)
         XCTAssertEqual(state.edgeSnappingRange, 4)
         state.setEdgeSnappingRange(100)

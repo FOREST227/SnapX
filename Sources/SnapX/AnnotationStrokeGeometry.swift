@@ -1,9 +1,18 @@
+import AppKit
 import CoreGraphics
 import Foundation
 
 enum HighlighterGeometry {
     /// One filled outline per mouse-down/up gesture keeps self-overlaps uniform.
     static func outline(points: [CGPoint], width: CGFloat) -> CGPath {
+        AnnotationGeometry.strokedOutline(points: points, width: width)
+    }
+}
+
+enum AnnotationGeometry {
+    static let rectangleCornerRadius: CGFloat = 4
+
+    static func strokedOutline(points: [CGPoint], width: CGFloat) -> CGPath {
         let path = CGMutablePath()
         guard width.isFinite, width > 0 else { return path }
         var clean: [CGPoint] = []
@@ -17,6 +26,89 @@ enum HighlighterGeometry {
         }
         path.addLines(between: clean)
         return path.copy(strokingWithWidth: width, lineCap: .round, lineJoin: .round, miterLimit: 1)
+    }
+
+    static func roundedRectPath(rect: CGRect, cornerRadius: CGFloat = rectangleCornerRadius) -> CGPath {
+        guard rect.width > 0, rect.height > 0 else { return CGMutablePath() }
+        let clampedRadius = max(0, min(cornerRadius, min(rect.width, rect.height) / 2))
+        return CGPath(roundedRect: rect, cornerWidth: clampedRadius, cornerHeight: clampedRadius, transform: nil)
+    }
+
+    static func linePath(start: CGPoint, end: CGPoint) -> CGPath {
+        let path = CGMutablePath()
+        path.move(to: start)
+        path.addLine(to: end)
+        return path
+    }
+
+    static func polylinePath(points: [CGPoint]) -> CGPath {
+        let path = CGMutablePath()
+        guard let first = points.first else { return path }
+        path.move(to: first)
+        for point in points.dropFirst() {
+            path.addLine(to: point)
+        }
+        return path
+    }
+}
+
+enum TextAnnotationLayout {
+    static func makeFont(size: CGFloat, weight: NSFont.Weight, isItalic: Bool) -> NSFont {
+        let baseFont = NSFont.systemFont(ofSize: size, weight: weight)
+        guard isItalic else { return baseFont }
+        var traits = baseFont.fontDescriptor.symbolicTraits
+        traits.insert(.italic)
+        let descriptor = baseFont.fontDescriptor.withSymbolicTraits(traits)
+        return NSFont(descriptor: descriptor, size: size) ?? baseFont
+    }
+
+    static func resolvedMaxWidth(for text: TextAnnotation, canvasWidth: CGFloat) -> CGFloat {
+        let available = max(20, canvasWidth - text.origin.x - 8)
+        return max(20, min(text.maxWidth ?? available, available))
+    }
+
+    static func attributes(
+        for text: TextAnnotation,
+        fontSize: CGFloat? = nil,
+        color: NSColor? = nil
+    ) -> [NSAttributedString.Key: Any] {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byWordWrapping
+
+        let resolvedSize = fontSize ?? text.fontSize
+        let resolvedColor = color ?? text.color.nsColor
+        let font = makeFont(
+            size: resolvedSize,
+            weight: text.isBold ? .bold : .regular,
+            isItalic: text.isItalic
+        )
+
+        var result: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: resolvedColor,
+            .paragraphStyle: paragraph,
+        ]
+        if text.isUnderline {
+            result[.underlineStyle] = NSUnderlineStyle.single.rawValue
+            result[.underlineColor] = resolvedColor
+        }
+        return result
+    }
+
+    static func bounds(for text: TextAnnotation, canvasSize: CGSize) -> CGRect {
+        let maxWidth = resolvedMaxWidth(for: text, canvasWidth: canvasSize.width)
+        let measured = (text.text as NSString).boundingRect(
+            with: CGSize(width: maxWidth, height: 10000),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: attributes(for: text)
+        )
+        return CGRect(
+            origin: text.origin,
+            size: CGSize(
+                width: min(maxWidth, max(20, ceil(measured.width))),
+                height: max(text.fontSize * 1.2, ceil(measured.height))
+            )
+        )
     }
 }
 

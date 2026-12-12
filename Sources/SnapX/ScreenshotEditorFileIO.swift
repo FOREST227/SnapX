@@ -1,9 +1,32 @@
 import AppKit
+import CoreGraphics
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 
+extension CGImage {
+    nonisolated func pngData() -> Data? {
+        let data = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(
+            data,
+            UTType.png.identifier as CFString,
+            1,
+            nil
+        ) else {
+            return nil
+        }
+        CGImageDestinationAddImage(destination, self, nil)
+        guard CGImageDestinationFinalize(destination) else {
+            return nil
+        }
+        return data as Data
+    }
+}
+
+@MainActor
 enum ScreenshotEditorFileIO {
     static func saveImageToDownloads(_ image: NSImage) throws -> URL {
-        guard let downloadsURL = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first else {
+        guard let downloadsURL = AppResources.downloads else {
             throw CocoaError(.fileNoSuchFile)
         }
 
@@ -29,9 +52,8 @@ enum ScreenshotEditorFileIO {
         return destinationURL
     }
 
-    static func copyTextToPasteboard(_ text: String, to pasteboard: NSPasteboard = .general) {
-        pasteboard.clearContents()
-        pasteboard.setString(text, forType: .string)
+    static func copyTextToPasteboard(_ text: String, to pasteboard: NSPasteboard = AppResources.clipboard) -> Bool {
+        PasteboardHelper.copyText(text, to: pasteboard)
     }
 }
 
@@ -41,9 +63,17 @@ enum RecognizedTextPresenter {
 
     @MainActor
     static func present(text: String, parentWindow: NSWindow?) {
+        present(
+            result: VisionOCRResult(indentedText: text, mergedParagraphText: text, barcodes: []),
+            parentWindow: parentWindow
+        )
+    }
+
+    @MainActor
+    static func present(result: VisionOCRResult, parentWindow: NSWindow?) {
         windowController?.close()
 
-        let controller = RecognizedTextWindowController(text: text) {
+        let controller = RecognizedTextWindowController(result: result) {
             windowController = nil
         }
         windowController = controller

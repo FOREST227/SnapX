@@ -7,99 +7,18 @@ private extension Array {
     }
 }
 
-private struct HighlighterNibIcon: View {
-    var body: some View {
-        ZStack {
-            // Short collar above a broad, chisel-cut felt tip.
-            Path { path in
-                path.move(to: CGPoint(x: 5, y: 2))
-                path.addLine(to: CGPoint(x: 13, y: 2))
-                path.addLine(to: CGPoint(x: 13, y: 7))
-                path.addLine(to: CGPoint(x: 5, y: 7))
-                path.closeSubpath()
-            }
-            .stroke(.foreground, style: StrokeStyle(lineWidth: 1.5, lineJoin: .round))
-
-            Path { path in
-                path.move(to: CGPoint(x: 5.5, y: 8.5))
-                path.addLine(to: CGPoint(x: 12.5, y: 8.5))
-                path.addLine(to: CGPoint(x: 12.5, y: 12))
-                path.addLine(to: CGPoint(x: 5.5, y: 16))
-                path.closeSubpath()
-            }
-            .fill(.foreground)
-        }
-        .frame(width: 18, height: 18)
-        .rotationEffect(.degrees(40))
-        // Center the visible nib after rotation, rather than its empty canvas.
-        .offset(x: -0.5, y: 1.5)
-        .accessibilityHidden(true)
-    }
-}
-
-private struct MosaicToolIcon: View {
-    private let shades: [Double] = [1, 0.42, 0.72, 0.58, 0.9, 0.34, 0.4, 0.76, 1]
-
-    var body: some View {
-        VStack(spacing: 1.4) {
-            ForEach(0..<3) { row in
-                HStack(spacing: 1.4) {
-                    ForEach(0..<3) { column in
-                        RoundedRectangle(cornerRadius: 0.8)
-                            .fill(.foreground)
-                            .opacity(shades[row * 3 + column])
-                            .frame(width: 4, height: 4)
-                    }
-                }
-            }
-        }
-        .frame(width: 15, height: 15)
-        .accessibilityHidden(true)
-    }
-}
-
-private struct ToolOptionsAnchorKey: PreferenceKey {
-    static var defaultValue: [ScreenshotEditorTool: Anchor<CGRect>] { [:] }
-    static func reduce(value: inout [ScreenshotEditorTool: Anchor<CGRect>],
-                       nextValue: () -> [ScreenshotEditorTool: Anchor<CGRect>]) {
-        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
-    }
-}
-
-private struct ColorPaletteAnchorKey: PreferenceKey {
-    static var defaultValue: Anchor<CGRect>? { nil }
-    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
-        value = nextValue() ?? value
-    }
-}
-
-private struct BubbleHeightKey: PreferenceKey {
-    static var defaultValue: CGFloat { 0 }
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
-    }
-}
-
-private struct ToolbarBubblePointer: Shape {
-    func path(in rect: CGRect) -> Path {
-        Path { path in
-            path.move(to: CGPoint(x: rect.minX, y: rect.maxY))
-            path.addLine(to: CGPoint(x: rect.midX, y: rect.minY))
-            path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
-            path.closeSubpath()
-        }
-    }
+private struct CropDragSession {
+    let edge: CropEdge
+    let startPoint: CGPoint
+    let originalRect: CGRect
+    var adjustedRect: CGRect
 }
 
 struct ScreenshotEditorRootView: View {
-    private static let toolShortcutHintDefaultsKey = "SnapXToolShortcutHintShownCount"
-    private static let colorPaletteWidth: CGFloat = 336
-    private static let colorPaletteFallbackHeight: CGFloat = 54
-
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject var viewModel: ScreenshotEditorViewModel
     let layout: ScreenshotEditorLayout
+    let allowsOnboardingHint: Bool
     let onClose: () -> Void
     let onDone: () -> Void
     let onPin: () -> Void
@@ -113,29 +32,29 @@ struct ScreenshotEditorRootView: View {
     @State private var draftLine: DraftLine?
     @State private var draftPenPoints: [CGPoint] = []
     @State private var draftMosaicPoints: [CGPoint] = []
+    @State private var draftStepCenter: CGPoint?
     @State private var draftTextOrigin: CGPoint?
     @State private var draftText = ""
-    // Native NSTextView focus is managed by InlineTextEditor, not SwiftUI .focused.
     @State private var isTextFieldFocused = false
-    @State private var showToolShortcuts: Bool = false
-    @State private var showColorPalette: Bool = false
-    @State private var measuredBubbleHeight: CGFloat?
+    @State private var showToolShortcuts = false
 
     @State private var currentImageRect: CGRect
-    @State private var cropAdjustRect: CGRect?
-    @State private var isCropDragging = false
-    @State private var cropDragEdge: CropEdge?
-    @State private var cropDragStart: CGPoint?
-    @State private var cropOriginalRect: CGRect?
+    @State private var cropDragSession: CropDragSession?
     @State private var draggingTextIndex: Int?
     @State private var selectedTextIndex: Int?
     @State private var editingTextIndex: Int?
     @State private var movedText: TextAnnotation?
     @State private var textEditorHeight: CGFloat = 40
 
+    private var rectangleLineWidth: CGFloat { viewModel.strokeLineWidth }
+    private var arrowLineWidth: CGFloat { viewModel.strokeLineWidth }
+    private var lineLineWidth: CGFloat { viewModel.strokeLineWidth }
+    private var penLineWidth: CGFloat { viewModel.strokeLineWidth }
+
     init(
         viewModel: ScreenshotEditorViewModel,
         layout: ScreenshotEditorLayout,
+        allowsOnboardingHint: Bool = false,
         onClose: @escaping () -> Void,
         onDone: @escaping () -> Void,
         onPin: @escaping () -> Void,
@@ -144,6 +63,7 @@ struct ScreenshotEditorRootView: View {
     ) {
         self.viewModel = viewModel
         self.layout = layout
+        self.allowsOnboardingHint = allowsOnboardingHint
         self.onClose = onClose
         self.onDone = onDone
         self.onPin = onPin
@@ -153,37 +73,42 @@ struct ScreenshotEditorRootView: View {
         viewModel.editorCropRect = layout.imageRect
     }
 
-    private let rectangleLineWidth: CGFloat = 4
-    private let arrowLineWidth: CGFloat = 4
-    private let lineLineWidth: CGFloat = 4
-    private let penLineWidth: CGFloat = 4
-    private let cropHandleSize: CGFloat = 8
-    private let cropHandleHitTolerance: CGFloat = 10
+    private var isCropDragging: Bool { cropDragSession != nil }
 
     private var currentDisplayScale: CGFloat {
         max(currentImageRect.width / max(viewModel.image.size.width, 1), 0.01)
     }
 
     private var displayImageRect: CGRect {
-        isCropDragging ? (cropAdjustRect ?? currentImageRect) : currentImageRect
+        cropDragSession?.adjustedRect ?? currentImageRect
     }
 
     var body: some View {
         ZStack(alignment: .topLeading) {
+            // Render fullScreenImage inside SwiftUI so macOS 26 .glassEffect capsules directly refract live screen pixels!
+            if let fullImg = viewModel.cropInfo?.fullScreenImage {
+                Image(nsImage: fullImg)
+                    .resizable()
+                    .frame(width: layout.screenSize.width, height: layout.screenSize.height)
+                    .allowsHitTesting(false)
+            }
+
             ScreenshotEditorBackdropView(
                 screenSize: layout.screenSize,
                 imageRect: displayImageRect
             )
 
-            if isCropDragging, let adjustRect = cropAdjustRect, let fullImg = viewModel.cropInfo?.fullScreenImage {
+            if let adjustRect = cropDragSession?.adjustedRect, let fullImg = viewModel.cropInfo?.fullScreenImage {
                 Image(nsImage: fullImg)
                     .resizable()
                     .frame(width: layout.screenSize.width, height: layout.screenSize.height)
                     .mask(
                         Rectangle()
                             .frame(width: adjustRect.width, height: adjustRect.height)
-                            .offset(x: adjustRect.midX - layout.screenSize.width / 2,
-                                    y: adjustRect.midY - layout.screenSize.height / 2)
+                            .offset(
+                                x: adjustRect.midX - layout.screenSize.width / 2,
+                                y: adjustRect.midY - layout.screenSize.height / 2
+                            )
                     )
 
                 SelectionFrameChromeView(
@@ -209,11 +134,42 @@ struct ScreenshotEditorRootView: View {
                 cropHandleOverlay
             }
 
-            toolbar
-                .fixedSize()
-                .frame(width: layout.toolbarRect.width, height: layout.toolbarRect.height)
-                .offset(x: layout.toolbarRect.minX, y: toolbarTop)
-                .animation(AppMotion.enter(reduceMotion), value: toolbarTop)
+            if showsSelectionStatusPill {
+                editorSelectionStatusPill
+                    .offset(
+                        x: min(max(displayImageRect.minX, 14), max(14, layout.screenSize.width - 340)),
+                        y: max(12, displayImageRect.minY - 38)
+                    )
+                    .allowsHitTesting(false)
+            }
+
+            // Row 1: Primary Optical Glass Capsule Bar (0pt Y-shift invariant)
+            ScreenshotEditorToolbarView(
+                viewModel: viewModel,
+                onSelectTool: switchTool(to:),
+                onUndo: { triggerEditingAction { viewModel.undoLastAnnotation() } },
+                onRedo: { triggerEditingAction { viewModel.redoLastAnnotation() } },
+                onExtractText: { triggerEditingAction(action: onExtractText) },
+                onSave: { triggerEditingAction(action: onSave) },
+                onPin: { triggerEditingAction(action: onPin) },
+                onClose: {
+                    discardDraftText()
+                    onClose()
+                },
+                onDone: { triggerEditingAction(action: onDone) }
+            )
+            .fixedSize()
+            .frame(width: layout.toolbarRect.width, height: layout.toolbarRect.height)
+            .offset(x: layout.toolbarRect.minX, y: toolbarTop)
+
+            // Row 2: Outer-Track Secondary Parameter Capsule (Inline Colors + Contextual Sliders, matches fusion_01)
+            ScreenshotEditorSecondaryCapsuleView(
+                viewModel: viewModel,
+                hasActiveTextDraft: draftTextOrigin != nil,
+                onCommitTextDraft: commitTextDraftIfNeeded
+            )
+            .fixedSize()
+            .offset(x: layout.toolbarRect.minX, y: secondaryCapsuleTop)
 
             if showToolShortcuts {
                 ToolShortcutsOverlay()
@@ -225,73 +181,33 @@ struct ScreenshotEditorRootView: View {
         .background(Color.clear)
         .animation(viewModel.toast != nil ? AppMotion.enter(reduceMotion) : AppMotion.exit(reduceMotion), value: viewModel.toast)
         .animation(showToolShortcuts ? AppMotion.enter(reduceMotion) : AppMotion.exit(reduceMotion), value: showToolShortcuts)
-        .animation(showsToolOptionsBubble ? AppMotion.enter(reduceMotion) : AppMotion.exit(reduceMotion), value: showsToolOptionsBubble)
-        .animation(showColorPalette ? AppMotion.enter(reduceMotion) : AppMotion.exit(reduceMotion), value: showColorPalette)
-        .overlayPreferenceValue(ToolOptionsAnchorKey.self) { anchors in
-            GeometryReader { geometry in
-                if showsToolOptionsBubble, let anchor = anchors[viewModel.activeTool] {
-                    let buttonRect = geometry[anchor]
-                    let left = min(max(buttonRect.minX, 12), max(12, geometry.size.width - 220 - 12))
-                    toolOptionsBubble(arrowOffset: min(max(buttonRect.midX - left - 6, 8), 200))
-                        .transition(bubbleTransition)
-                        .position(x: left + 110, y: buttonRect.maxY + 8 + currentBubbleHeight(fallback: fallbackToolOptionsHeight) / 2)
-                }
-            }
-        }
-        .overlayPreferenceValue(ColorPaletteAnchorKey.self) { anchor in
-            GeometryReader { geometry in
-                if showColorPalette, let anchor {
-                    let buttonRect = geometry[anchor]
-                    let width = Self.colorPaletteWidth
-                    let left = min(max(buttonRect.midX - width / 2, 12), max(12, geometry.size.width - width - 12))
-                    colorPaletteBubble(arrowOffset: min(max(buttonRect.midX - left - 6, 8), width - 20))
-                        .transition(bubbleTransition)
-                        .position(x: left + width / 2, y: buttonRect.maxY + 8 + currentBubbleHeight(fallback: Self.colorPaletteFallbackHeight) / 2)
-                }
-            }
-        }
-        .onPreferenceChange(BubbleHeightKey.self) { height in
-            measuredBubbleHeight = height > 0 ? height : nil
-        }
-        .onChange(of: viewModel.activeTool) { _ in
+        .animation(AppMotion.quick(reduceMotion), value: viewModel.activeTool)
+        .onChange(of: viewModel.activeTool) {
             draftHighlight = nil
             draftArrow = nil
             draftArrowPoints = []
-            showColorPalette = false
+            viewModel.isColorPalettePresented = false
             showToolShortcuts = false
             commitTextDraftIfNeeded()
         }
-        .onChange(of: viewModel.annotations.count) { _ in
+        .onChange(of: viewModel.annotations.count) {
             showToolShortcuts = false
         }
-        .onChange(of: showColorPalette) { presented in
-            viewModel.isColorPalettePresented = presented
-        }
-        .onChange(of: viewModel.textDraftDiscardRequest) { shouldDiscard in
-            if shouldDiscard {
-                discardDraftText()
-                viewModel.textDraftDiscardRequest = false
-            }
-        }
-        .onChange(of: viewModel.colorPaletteDismissRequest) { shouldDismiss in
-            if shouldDismiss {
-                showColorPalette = false
-                viewModel.colorPaletteDismissRequest = false
-            }
-        }
-        .onChange(of: currentImageRect) { rect in
+        .onChange(of: currentImageRect) { _, rect in
             viewModel.editorCropRect = rect
         }
-        .onChange(of: viewModel.restoredCropRect) { restored in
+        .onChange(of: viewModel.restoredCropRect) { _, restored in
             if let restored {
                 currentImageRect = restored
                 viewModel.restoredCropRect = nil
             }
         }
         .task {
-            let shownCount = UserDefaults.standard.integer(forKey: Self.toolShortcutHintDefaultsKey)
+            guard allowsOnboardingHint else { return }
+            let preferences = AppPreferences(defaults: AppResources.preferences)
+            let shownCount = preferences.toolShortcutHintShownCount
             guard shownCount < 3 else { return }
-            UserDefaults.standard.set(shownCount + 1, forKey: Self.toolShortcutHintDefaultsKey)
+            preferences.toolShortcutHintShownCount = shownCount + 1
             showToolShortcuts = true
             try? await Task.sleep(nanoseconds: 2_200_000_000)
             guard !Task.isCancelled else { return }
@@ -303,13 +219,18 @@ struct ScreenshotEditorRootView: View {
 
     private var imageStage: some View {
         ZStack(alignment: .topLeading) {
-            // During crop adjustment only the base image dims; annotation
-            // marks stay at full opacity over the fullscreen preview.
             Image(nsImage: viewModel.image)
                 .resizable()
                 .frame(width: currentImageRect.width, height: currentImageRect.height)
                 .opacity(isCropDragging ? 0.2 : 1)
 
+            if hasVisibleMosaicContent && viewModel.pixelatedPreviewImage == nil {
+                Color.black
+                    .frame(width: currentImageRect.width, height: currentImageRect.height)
+                    .mask(MosaicMaskView(annotations: viewModel.annotations, draftPoints: viewModel.solidRedaction ? [] : draftMosaicPoints,
+                                         draftBrushSize: CGFloat(viewModel.mosaicBrushSize),
+                                         imageSize: viewModel.image.size, displaySize: currentImageRect.size))
+            }
             if let pixelatedPreviewImage = viewModel.pixelatedPreviewImage,
                hasVisibleMosaicContent {
                 Image(nsImage: pixelatedPreviewImage)
@@ -319,12 +240,20 @@ struct ScreenshotEditorRootView: View {
                     .mask(
                         MosaicMaskView(
                             annotations: viewModel.annotations,
-                            draftPoints: draftMosaicPoints,
+                            draftPoints: viewModel.solidRedaction ? [] : draftMosaicPoints,
                             draftBrushSize: CGFloat(viewModel.mosaicBrushSize),
                             imageSize: viewModel.image.size,
                             displaySize: currentImageRect.size
                         )
                     )
+            }
+
+            if hasVisibleMosaicContent {
+                Color.black.frame(width: currentImageRect.width, height: currentImageRect.height)
+                    .mask(MosaicMaskView(annotations: viewModel.annotations,
+                        draftPoints: viewModel.solidRedaction ? draftMosaicPoints : [],
+                        draftBrushSize: CGFloat(viewModel.mosaicBrushSize),
+                        imageSize: viewModel.image.size, displaySize: currentImageRect.size, solid: true))
             }
 
             ZStack(alignment: .topLeading) {
@@ -361,7 +290,7 @@ struct ScreenshotEditorRootView: View {
 
             if let index = selectedTextIndex, editingTextIndex == nil,
                case let .text(text) = viewModel.annotations[safe: index] {
-                let rect = textBounds(movedText ?? text)
+                let rect = TextAnnotationLayout.bounds(for: movedText ?? text, canvasSize: viewModel.image.size)
                 RoundedRectangle(cornerRadius: 4, style: .continuous)
                     .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 1, dash: [3, 2]))
                     .frame(width: rect.width * currentDisplayScale, height: rect.height * currentDisplayScale)
@@ -388,6 +317,64 @@ struct ScreenshotEditorRootView: View {
         )
     }
 
+    // MARK: - Outer-Track Two-Layer Capsule Layout & Top Status Pill
+
+    /// Main toolbar Y-coordinate is strictly anchored to layout.toolbarRect.minY (0pt jump across tool switches).
+    private var toolbarTop: CGFloat {
+        layout.toolbarRect.minY
+    }
+
+    /// Secondary capsule opens in the outer track away from the screenshot (below Row 1 by default;
+    /// above Row 1 if Row 1 is positioned above the selection or near the bottom screen edge).
+    private var secondaryCapsuleTop: CGFloat {
+        let gap = ScreenshotEditorToolbarMetrics.secondaryTrackGap
+        let subH = ScreenshotEditorToolbarMetrics.secondaryCapsuleHeight
+        let toolbarIsAboveImage = layout.toolbarRect.maxY <= currentImageRect.minY + 2
+        if toolbarIsAboveImage, toolbarTop - gap - subH >= 8 {
+            return toolbarTop - gap - subH
+        }
+        let below = toolbarTop + layout.toolbarRect.height + gap
+        if below + subH <= layout.screenSize.height - 8 {
+            return below
+        }
+        return max(8, toolbarTop - gap - subH)
+    }
+
+    private var showsSelectionStatusPill: Bool {
+        let toolbarOccupiesTopBand = layout.toolbarRect.maxY <= displayImageRect.minY + 4
+        return displayImageRect.minY >= 46 && !toolbarOccupiesTopBand
+    }
+
+    private var editorSelectionStatusPill: some View {
+        let ptW = Int(displayImageRect.width.rounded())
+        let ptH = Int(displayImageRect.height.rounded())
+        let pxW = Int(viewModel.image.cgImageRepresentation?.width ?? Int(viewModel.image.size.width))
+        let pxH = Int(viewModel.image.cgImageRepresentation?.height ?? Int(viewModel.image.size.height))
+        return HStack(spacing: 6) {
+            Circle()
+                .fill(AppPanelStyle.success)
+                .frame(width: 7, height: 7)
+            Text("\(ptW) × \(ptH) pt (\(pxW) × \(pxH) px)")
+                .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                .monospacedDigit()
+                .foregroundStyle(.primary)
+            Text("· 1–8 切换工具 · P 原位成钉")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(AppPanelStyle.secondaryText)
+        }
+        .padding(.horizontal, 13)
+        .padding(.vertical, 6)
+        .opticalGlassSurface(cornerRadius: 999, interactive: false)
+    }
+
+    private var toastTransition: AnyTransition {
+        reduceMotion ? .opacity : .opacity.combined(with: .offset(y: -6))
+    }
+
+    private var shortcutOverlayTransition: AnyTransition {
+        reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.97))
+    }
+
     // MARK: - Annotation Overlay
 
     private var annotationOverlay: some View {
@@ -399,7 +386,10 @@ struct ScreenshotEditorRootView: View {
             })
 
             if let draftRectangle {
-                let path = Path(roundedRect: draftRectangle, cornerRadius: 4)
+                let path = Path(AnnotationGeometry.roundedRectPath(
+                    rect: draftRectangle,
+                    cornerRadius: AnnotationGeometry.rectangleCornerRadius * currentDisplayScale
+                ))
                 context.stroke(
                     path,
                     with: .color(viewModel.selectedColor.swiftUIColor),
@@ -426,9 +416,7 @@ struct ScreenshotEditorRootView: View {
             }
 
             if let draftLine {
-                var path = Path()
-                path.move(to: draftLine.start)
-                path.addLine(to: draftLine.end)
+                let path = Path(AnnotationGeometry.linePath(start: draftLine.start, end: draftLine.end))
                 context.stroke(
                     path,
                     with: .color(viewModel.selectedColor.swiftUIColor),
@@ -441,13 +429,7 @@ struct ScreenshotEditorRootView: View {
             }
 
             if !draftPenPoints.isEmpty {
-                var path = Path()
-                if let first = draftPenPoints.first {
-                    path.move(to: first)
-                    for point in draftPenPoints.dropFirst() {
-                        path.addLine(to: point)
-                    }
-                }
+                let path = Path(AnnotationGeometry.polylinePath(points: draftPenPoints))
                 context.stroke(
                     path,
                     with: .color(viewModel.selectedColor.swiftUIColor),
@@ -458,343 +440,18 @@ struct ScreenshotEditorRootView: View {
                     )
                 )
             }
+
+            if let draftStepCenter {
+                drawStepBadge(
+                    in: &context,
+                    number: viewModel.nextStepNumber,
+                    displayCenter: draftStepCenter,
+                    color: viewModel.selectedColor,
+                    radius: max(14 * currentDisplayScale, 11)
+                )
+            }
         }
         .frame(width: currentImageRect.width, height: currentImageRect.height)
-    }
-
-    // MARK: - Toolbar
-
-    var toolbar: some View {
-        HStack(spacing: 12) {
-            HStack(spacing: 8) {
-                ForEach(ScreenshotEditorTool.allCases) { tool in
-                    toolbarButton(
-                        icon: tool.symbolName,
-                        title: tool.title,
-                        isSelected: viewModel.activeTool == tool,
-                        usesMosaicIcon: tool == .mosaic,
-                        usesHighlighterIcon: tool == .highlight
-                    ) {
-                        switchTool(to: tool)
-                    }
-                    .anchorPreference(key: ToolOptionsAnchorKey.self, value: .bounds) {
-                        tool == .highlight || tool == .mosaic || tool == .text ? [tool: $0] : [:]
-                    }
-                }
-            }
-
-            toolbarDivider
-
-            colorButton
-
-            toolbarDivider
-
-            toolbarButton(icon: "arrow.uturn.backward", title: "撤销", isSelected: false, isDisabled: !viewModel.canUndo) {
-                triggerEditingAction {
-                    viewModel.undoLastAnnotation()
-                }
-            }
-
-            if viewModel.isExtractingText {
-                ProgressView().controlSize(.small).frame(width: 30, height: 30)
-                    .accessibilityLabel("正在提取文字")
-                    .help("正在提取文字…")
-            } else {
-                toolbarButton(icon: "text.viewfinder", title: "提取文字", isSelected: false) {
-                    triggerEditingAction(action: onExtractText)
-                }
-            }
-
-            toolbarButton(icon: "square.and.arrow.down", title: "保存", isSelected: false) {
-                triggerEditingAction(action: onSave)
-            }
-
-            toolbarButton(icon: "pin", title: "钉住", isSelected: false) {
-                triggerEditingAction(action: onPin)
-            }
-
-            toolbarDivider
-
-            toolbarButton(icon: "xmark", title: "关闭", isSelected: false, destructive: true) {
-                discardDraftText()
-                onClose()
-            }
-
-            toolbarButton(icon: "checkmark", title: "完成", isSelected: false, accent: true) {
-                triggerEditingAction(action: onDone)
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(.ultraThinMaterial)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(colorScheme == .light ? AppPanelStyle.controlFill.opacity(0.94) : .clear)
-                )
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(colorScheme == .light ? Color.black.opacity(0.1) : Color.white.opacity(0.2), lineWidth: 1)
-        )
-        .shadow(color: .black.opacity(colorScheme == .light ? 0.14 : 0.22), radius: 16, y: 10)
-    }
-
-    private var highlightTransparencyPercent: Int {
-        Int(((1 - viewModel.highlightOpacity) * 100).rounded())
-    }
-
-    private var hasToolOptions: Bool {
-        viewModel.activeTool == .highlight || viewModel.activeTool == .mosaic || viewModel.activeTool == .text
-    }
-
-    private var showsToolOptionsBubble: Bool {
-        hasToolOptions && !showColorPalette
-    }
-
-    private var fallbackToolOptionsHeight: CGFloat { viewModel.activeTool == .highlight ? 160 : 96 }
-
-    private func currentBubbleHeight(fallback: CGFloat) -> CGFloat {
-        measuredBubbleHeight ?? fallback
-    }
-
-    private var toolbarTop: CGFloat {
-        let bubbleHeight: CGFloat? = if showColorPalette {
-            currentBubbleHeight(fallback: Self.colorPaletteFallbackHeight)
-        } else if hasToolOptions {
-            currentBubbleHeight(fallback: fallbackToolOptionsHeight)
-        } else {
-            nil
-        }
-        guard let bubbleHeight else { return layout.toolbarRect.minY }
-        // Keep the property bubble below its tool even when the toolbar is near the screen edge.
-        let availableTop = layout.screenSize.height - layout.toolbarRect.height - 8 - bubbleHeight - 12
-        return min(layout.toolbarRect.minY, max(12, availableTop))
-    }
-
-    private var bubbleTransition: AnyTransition {
-        reduceMotion ? .opacity : .opacity.combined(with: .offset(y: -4))
-    }
-
-    private var toastTransition: AnyTransition {
-        reduceMotion ? .opacity : .opacity.combined(with: .offset(y: -6))
-    }
-
-    private var shortcutOverlayTransition: AnyTransition {
-        reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.97))
-    }
-
-    private var colorButton: some View {
-        Button {
-            showColorPalette.toggle()
-        } label: {
-            Circle()
-                .fill(viewModel.selectedColor.swiftUIColor)
-                .overlay(Circle().strokeBorder(Color.primary.opacity(0.25), lineWidth: 1))
-                .frame(width: 16, height: 16)
-                .frame(width: 30, height: 30)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(buttonBackground(isSelected: showColorPalette, accent: false,
-                            isDisabled: !viewModel.activeTool.supportsColorSelection))
-                )
-                .modifier(MenuHoverHighlight(color: Color.primary.opacity(0.07), radius: 8))
-        }
-        .buttonStyle(.plain)
-        .disabled(!viewModel.activeTool.supportsColorSelection)
-        .opacity(viewModel.activeTool.supportsColorSelection ? 1 : 0.45)
-        .help("颜色")
-        .accessibilityLabel("颜色")
-        .anchorPreference(key: ColorPaletteAnchorKey.self, value: .bounds) { $0 }
-    }
-
-    func colorPaletteBubble(arrowOffset: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ToolbarBubblePointer()
-                .fill(.regularMaterial)
-                .frame(width: 12, height: 6)
-                .padding(.leading, arrowOffset)
-            HStack(spacing: 8) {
-                ForEach(ScreenshotAnnotationColor.allCases) { color in
-                    Button {
-                        viewModel.selectedColor = color
-                        showColorPalette = false
-                    } label: {
-                        Circle()
-                            .fill(color.swiftUIColor)
-                            .overlay(Circle().strokeBorder(Color.primary.opacity(0.15), lineWidth: 0.5))
-                            .frame(width: 20, height: 20)
-                            .overlay {
-                                if viewModel.selectedColor == color {
-                                    Circle()
-                                        .strokeBorder(Color.accentColor, lineWidth: 2)
-                                        .frame(width: 26, height: 26)
-                                }
-                            }
-                            .frame(width: 28, height: 28)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(color.rawValue)
-                }
-            }
-            .padding(10)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.16), lineWidth: 0.5))
-        }
-        .background(GeometryReader { proxy in
-            Color.clear.preference(key: BubbleHeightKey.self, value: proxy.size.height)
-        })
-        .shadow(color: .black.opacity(0.18), radius: 8, y: 4)
-    }
-
-    func toolOptionsBubble(arrowOffset: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ToolbarBubblePointer()
-                .fill(.regularMaterial)
-                .frame(width: 12, height: 6)
-                .padding(.leading, arrowOffset)
-            VStack(spacing: 8) {
-                if viewModel.activeTool == .text {
-                    textOptions
-                } else {
-                HStack(spacing: 6) {
-                    Image(systemName: viewModel.activeTool == .highlight ? "circle.lefthalf.filled" : "circle.dashed")
-                    Text(viewModel.activeTool == .highlight ? "透明度" : "笔刷大小")
-                    Spacer()
-                    Text(viewModel.activeTool == .highlight ? "\(highlightTransparencyPercent)%" : "\(Int(viewModel.mosaicBrushSize))")
-                        .monospacedDigit()
-                }
-                .font(.system(size: 12, weight: .medium))
-                if viewModel.activeTool == .highlight {
-                    Slider(value: Binding(
-                        get: { 1 - viewModel.highlightOpacity },
-                        set: { viewModel.highlightOpacity = 1 - ($0 * 100).rounded() / 100 }
-                    ), in: 0...1)
-                    .accessibilityLabel("高亮透明度")
-                    .accessibilityValue("\(highlightTransparencyPercent)%")
-                    .help("调整之后绘制的高亮透明度")
-                } else {
-                    Slider(value: Binding(
-                        get: { viewModel.mosaicBrushSize },
-                        set: { viewModel.mosaicBrushSize = $0.rounded() }
-                    ), in: 8...100)
-                    .accessibilityLabel("马赛克笔刷大小")
-                    .accessibilityValue("\(Int(viewModel.mosaicBrushSize))")
-                    .help("调整之后绘制的马赛克笔刷直径")
-                }
-                HStack {
-                    Text(viewModel.activeTool == .highlight ? "0% 不透明" : "8 · 细")
-                    Spacer()
-                    Text(viewModel.activeTool == .highlight ? "100% 全透明" : "100 · 粗")
-                }
-                .font(.system(size: 11))
-                .foregroundStyle(AppPanelStyle.secondaryText)
-                if viewModel.activeTool == .highlight {
-                    HStack(spacing: 6) {
-                        Image(systemName: "paintbrush.pointed")
-                        Text("笔刷大小")
-                        Spacer()
-                        Text("\(Int(viewModel.highlightBrushSize))pt").monospacedDigit()
-                    }
-                    .font(.system(size: 12, weight: .medium))
-                    Slider(value: $viewModel.highlightBrushSize, in: 8...64, step: 1)
-                        .accessibilityLabel("荧光笔笔刷大小")
-                        .accessibilityValue("\(Int(viewModel.highlightBrushSize))点")
-                    HStack { Text("8pt · 细"); Spacer(); Text("64pt · 粗") }
-                        .font(.system(size: 11))
-                        .foregroundStyle(AppPanelStyle.secondaryText)
-                }
-                }
-            }
-            .padding(12)
-            .frame(width: 220)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.16), lineWidth: 0.5))
-        }
-        .frame(width: 220)
-        .background(GeometryReader { proxy in
-            Color.clear.preference(key: BubbleHeightKey.self, value: proxy.size.height)
-        })
-        .shadow(color: .black.opacity(0.18), radius: 8, y: 4)
-    }
-
-    private var toolbarDivider: some View {
-        Rectangle()
-            .fill(colorScheme == .dark ? Color.white.opacity(0.15) : Color.black.opacity(0.15))
-            .frame(width: 1, height: 24)
-    }
-
-    private func toolbarButton(
-        icon: String,
-        title: String,
-        isSelected: Bool,
-        isDisabled: Bool = false,
-        accent: Bool = false,
-        destructive: Bool = false,
-        usesMosaicIcon: Bool = false,
-        usesHighlighterIcon: Bool = false,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Group {
-                if usesHighlighterIcon {
-                    HighlighterNibIcon()
-                } else if usesMosaicIcon {
-                    MosaicToolIcon()
-                } else {
-                    Image(systemName: icon)
-                        .font(.system(size: 15, weight: .semibold))
-                }
-            }
-                .frame(width: 18, height: 18, alignment: .center)
-                .foregroundStyle(buttonForeground(isSelected: isSelected, accent: accent, destructive: destructive, isDisabled: isDisabled))
-                .frame(width: 30, height: 30)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(buttonBackground(isSelected: isSelected, accent: accent, isDisabled: isDisabled))
-                )
-                .modifier(MenuHoverHighlight(color: accent ? Color.white.opacity(0.12) : Color.primary.opacity(0.07), radius: 8))
-        }
-        .buttonStyle(.plain)
-        .disabled(isDisabled)
-        .help(title)
-        .accessibilityLabel(title)
-    }
-
-    private func textFormatToggle(icon: String, title: String, isOn: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: 13, weight: isOn ? .bold : .semibold))
-                .foregroundStyle(isOn ? Color.accentColor : Color.primary)
-                .frame(width: 26, height: 26)
-                .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(isOn ? Color.accentColor.opacity(0.15) : Color.clear)
-                )
-        }
-        .buttonStyle(.plain)
-        .help(title)
-    }
-
-    private func buttonForeground(isSelected: Bool, accent: Bool, destructive: Bool, isDisabled: Bool) -> Color {
-        if isDisabled {
-            return colorScheme == .dark ? Color.white.opacity(0.32) : Color.primary.opacity(0.28)
-        }
-        if destructive { return Color(nsColor: .systemRed) }
-        if accent { return .white }
-        if isSelected { return .accentColor }
-        return Color(nsColor: .labelColor).opacity(0.85)
-    }
-
-    /// Only the selected tool and the Done action carry a fill; idle buttons
-    /// stay bare and reveal their hit area on hover.
-    private func buttonBackground(isSelected: Bool, accent: Bool, isDisabled: Bool) -> Color {
-        if isDisabled { return .clear }
-        if accent { return .accentColor }
-        if isSelected { return Color.accentColor.opacity(colorScheme == .dark ? 0.24 : 0.14) }
-        return .clear
     }
 
     // MARK: - Drag Gesture
@@ -835,39 +492,37 @@ struct ScreenshotEditorRootView: View {
                         draftArrowPoints = draftArrowPoints.enumerated().filter { $0.offset % 2 == 0 }.map(\.element)
                     }
                     let samples = draftArrowPoints.last == current ? draftArrowPoints : draftArrowPoints + [current]
-                    draftArrow = DraftArrow(start: start, end: current,
-                        controlPoint: CurvedArrowGeometry.controlPoint(for: samples).map { clampedDisplayPoint(for: $0) })
+                    draftArrow = DraftArrow(
+                        start: start,
+                        end: current,
+                        controlPoint: CurvedArrowGeometry.controlPoint(for: samples).map { clampedDisplayPoint(for: $0) }
+                    )
 
                 case .line:
                     draftLine = DraftLine(start: start, end: current)
 
                 case .pen:
-                    if draftPenPoints.isEmpty {
-                        draftPenPoints = [start]
-                    }
-                    if let last = draftPenPoints.last,
-                       hypot(last.x - current.x, last.y - current.y) >= 2 {
+                    if draftPenPoints.isEmpty { draftPenPoints = [start] }
+                    if let last = draftPenPoints.last, hypot(last.x - current.x, last.y - current.y) >= 2 {
                         draftPenPoints.append(current)
                     }
 
                 case .mosaic:
-                    if draftMosaicPoints.isEmpty {
-                        draftMosaicPoints = [start]
-                    }
-                    if let last = draftMosaicPoints.last,
-                       hypot(last.x - current.x, last.y - current.y) >= 2 {
+                    if draftMosaicPoints.isEmpty { draftMosaicPoints = [start] }
+                    if let last = draftMosaicPoints.last, hypot(last.x - current.x, last.y - current.y) >= 2 {
                         draftMosaicPoints.append(current)
                     }
+
+                case .stepCounter:
+                    draftStepCenter = current
 
                 case .text:
                     updateTextDrag(from: start, to: current)
                 }
             }
             .onEnded { value in
-                if let index = draggingTextIndex {
-                    if let movedText { viewModel.annotations[index] = .text(movedText) }
-                    movedText = nil
-                    draggingTextIndex = nil
+                if draggingTextIndex != nil {
+                    finishTextDrag()
                     return
                 }
 
@@ -878,16 +533,11 @@ struct ScreenshotEditorRootView: View {
                 case .rectangle:
                     defer { draftRectangle = nil }
                     guard let draftRectangle, draftRectangle.width >= 8, draftRectangle.height >= 8 else { return }
-                    viewModel.addAnnotation(
-                        .rectangle(
-                            RectangleAnnotation(
-                                rect: displayRectToImageRect(draftRectangle),
-                                color: viewModel.selectedColor,
-                                lineWidth: rectangleLineWidth,
-                                lineStyle: .solid
-                            )
-                        )
-                    )
+                    viewModel.addAnnotation(.rectangle(RectangleAnnotation(
+                        rect: displayRectToImageRect(draftRectangle),
+                        color: viewModel.selectedColor,
+                        lineWidth: rectangleLineWidth
+                    )))
 
                 case .highlight:
                     defer { draftHighlight = nil }
@@ -900,45 +550,43 @@ struct ScreenshotEditorRootView: View {
                     defer { draftArrow = nil; draftArrowPoints = [] }
                     guard hypot(end.x - start.x, end.y - start.y) >= 10 else { return }
                     let samples = draftArrowPoints.isEmpty ? [start, end] : (draftArrowPoints.last == end ? draftArrowPoints : draftArrowPoints + [end])
-                    let control = CurvedArrowGeometry.controlPoint(for: samples)
-                        .map { clampedDisplayPoint(for: $0) }
+                    let control = CurvedArrowGeometry.controlPoint(for: samples).map { clampedDisplayPoint(for: $0) }
                     viewModel.addAnnotation(.arrow(ArrowAnnotation(
-                        start: displayPointToImagePoint(start), end: displayPointToImagePoint(end),
-                        color: viewModel.selectedColor, lineWidth: arrowLineWidth,
-                        controlPoint: control.map(displayPointToImagePoint))))
+                        start: displayPointToImagePoint(start),
+                        end: displayPointToImagePoint(end),
+                        color: viewModel.selectedColor,
+                        lineWidth: arrowLineWidth,
+                        controlPoint: control.map(displayPointToImagePoint)
+                    )))
 
                 case .line:
                     defer { draftLine = nil }
                     guard hypot(end.x - start.x, end.y - start.y) >= 10 else { return }
-                    viewModel.addAnnotation(
-                        .line(
-                            LineAnnotation(
-                                start: displayPointToImagePoint(start),
-                                end: displayPointToImagePoint(end),
-                                color: viewModel.selectedColor,
-                                lineWidth: lineLineWidth
-                            )
-                        )
-                    )
+                    viewModel.addAnnotation(.line(LineAnnotation(
+                        start: displayPointToImagePoint(start),
+                        end: displayPointToImagePoint(end),
+                        color: viewModel.selectedColor,
+                        lineWidth: lineLineWidth
+                    )))
 
                 case .pen:
                     defer { draftPenPoints = [] }
                     guard draftPenPoints.count >= 2 else { return }
-                    viewModel.addAnnotation(
-                        .pen(
-                            PenAnnotation(
-                                points: draftPenPoints.map(displayPointToImagePoint),
-                                color: viewModel.selectedColor,
-                                lineWidth: penLineWidth
-                            )
-                        )
-                    )
+                    viewModel.addAnnotation(.pen(PenAnnotation(
+                        points: draftPenPoints.map(displayPointToImagePoint),
+                        color: viewModel.selectedColor,
+                        lineWidth: penLineWidth
+                    )))
 
                 case .mosaic:
                     defer { draftMosaicPoints = [] }
                     let points = draftMosaicPoints.isEmpty ? [start] : draftMosaicPoints
                     guard !points.isEmpty else { return }
                     viewModel.addMosaic(points: points.map(displayPointToImagePoint))
+
+                case .stepCounter:
+                    defer { draftStepCenter = nil }
+                    viewModel.addStepCounter(at: displayPointToImagePoint(end))
 
                 case .text:
                     break
@@ -954,11 +602,18 @@ struct ScreenshotEditorRootView: View {
         }
         if let index = draggingTextIndex, case let .text(original) = viewModel.annotations[safe: index] {
             movedText = TextAnnotation(
-                origin: CGPoint(x: max(0, min(viewModel.image.size.width - 20, original.origin.x + (current.x - start.x) / currentDisplayScale)),
-                                y: max(0, min(viewModel.image.size.height - 20, original.origin.y + (current.y - start.y) / currentDisplayScale))),
-                text: original.text, color: original.color, fontSize: original.fontSize,
-                isBold: original.isBold, isItalic: original.isItalic, isUnderline: original.isUnderline,
-                maxWidth: original.maxWidth)
+                origin: CGPoint(
+                    x: max(0, min(viewModel.image.size.width - 20, original.origin.x + (current.x - start.x) / currentDisplayScale)),
+                    y: max(0, min(viewModel.image.size.height - 20, original.origin.y + (current.y - start.y) / currentDisplayScale))
+                ),
+                text: original.text,
+                color: original.color,
+                fontSize: original.fontSize,
+                isBold: original.isBold,
+                isItalic: original.isItalic,
+                isUnderline: original.isUnderline,
+                maxWidth: original.maxWidth
+            )
         }
     }
 
@@ -1003,17 +658,13 @@ struct ScreenshotEditorRootView: View {
         isTextFieldFocused = true
     }
 
-    private func textBounds(_ text: TextAnnotation) -> CGRect {
-        let width = max(20, min(text.maxWidth ?? (viewModel.image.size.width - text.origin.x - 8), viewModel.image.size.width - text.origin.x))
-        let bounds = (text.text as NSString).boundingRect(with: CGSize(width: width, height: 10000),
-            options: [.usesLineFragmentOrigin, .usesFontLeading],
-            attributes: [.font: NSFont.systemFont(ofSize: text.fontSize, weight: text.isBold ? .bold : .regular)])
-        return CGRect(origin: text.origin, size: CGSize(width: min(width, max(20, ceil(bounds.width))), height: max(text.fontSize * 1.2, ceil(bounds.height))))
-    }
-
     private func findTextAnnotation(near point: CGPoint, radius: CGFloat) -> (Int, TextAnnotation)? {
+        let canvasSize = viewModel.image.size
         for (index, annotation) in viewModel.annotations.enumerated().reversed() {
-            if case let .text(text) = annotation, textBounds(text).insetBy(dx: -radius, dy: -radius).contains(point) {
+            if case let .text(text) = annotation,
+               TextAnnotationLayout.bounds(for: text, canvasSize: canvasSize)
+                   .insetBy(dx: -radius, dy: -radius)
+                   .contains(point) {
                 return (index, text)
             }
         }
@@ -1027,14 +678,17 @@ struct ScreenshotEditorRootView: View {
             switch annotation {
             case let .rectangle(rectangle):
                 let rect = imageRectToDisplayRect(rectangle.rect)
-                let path = Path(roundedRect: rect, cornerRadius: 4)
+                let path = Path(AnnotationGeometry.roundedRectPath(
+                    rect: rect,
+                    cornerRadius: AnnotationGeometry.rectangleCornerRadius * currentDisplayScale
+                ))
                 context.stroke(
                     path,
                     with: .color(rectangle.color.swiftUIColor),
                     style: StrokeStyle(lineWidth: displayStrokeWidth(for: rectangle.lineWidth))
                 )
 
-            case .highlight:
+            case .highlight, .mosaic:
                 break
 
             case let .arrow(arrow):
@@ -1055,9 +709,10 @@ struct ScreenshotEditorRootView: View {
                 )
 
             case let .line(line):
-                var path = Path()
-                path.move(to: imagePointToDisplayPoint(line.start))
-                path.addLine(to: imagePointToDisplayPoint(line.end))
+                let path = Path(AnnotationGeometry.linePath(
+                    start: imagePointToDisplayPoint(line.start),
+                    end: imagePointToDisplayPoint(line.end)
+                ))
                 context.stroke(
                     path,
                     with: .color(line.color.swiftUIColor),
@@ -1069,14 +724,7 @@ struct ScreenshotEditorRootView: View {
                 )
 
             case let .pen(pen):
-                var path = Path()
-                let displayPoints = pen.points.map(imagePointToDisplayPoint)
-                if let first = displayPoints.first {
-                    path.move(to: first)
-                    for point in displayPoints.dropFirst() {
-                        path.addLine(to: point)
-                    }
-                }
+                let path = Path(AnnotationGeometry.polylinePath(points: pen.points.map(imagePointToDisplayPoint)))
                 context.stroke(
                     path,
                     with: .color(pen.color.swiftUIColor),
@@ -1088,77 +736,109 @@ struct ScreenshotEditorRootView: View {
                 )
 
             case let .text(text):
-                let fontSize = max(text.fontSize * currentDisplayScale, 14)
+                let fontSize = text.fontSize * currentDisplayScale
                 let weight: Font.Weight = text.isBold ? .bold : .regular
 
                 var textView = Text(text.text)
                     .font(Font.system(size: fontSize, weight: weight))
-
-                if text.isItalic {
-                    textView = textView.italic()
-                }
-
-                if text.isUnderline {
-                    textView = textView.underline()
-                }
+                if text.isItalic { textView = textView.italic() }
+                if text.isUnderline { textView = textView.underline() }
 
                 var resolvedText = context.resolve(textView)
                 resolvedText.shading = .color(text.color.swiftUIColor)
-                let width = max(20, min(text.maxWidth ?? (viewModel.image.size.width - text.origin.x - 8), viewModel.image.size.width - text.origin.x)) * currentDisplayScale
-                context.draw(resolvedText, in: CGRect(origin: imagePointToDisplayPoint(text.origin), size: CGSize(width: width, height: max(20, currentImageRect.height - text.origin.y * currentDisplayScale))))
+                let width = TextAnnotationLayout.resolvedMaxWidth(for: text, canvasWidth: viewModel.image.size.width) * currentDisplayScale
+                context.draw(
+                    resolvedText,
+                    in: CGRect(
+                        origin: imagePointToDisplayPoint(text.origin),
+                        size: CGSize(width: width, height: max(20, currentImageRect.height - text.origin.y * currentDisplayScale))
+                    )
+                )
 
-            case .mosaic:
-                break
+            case let .stepCounter(step):
+                drawStepBadge(
+                    in: &context,
+                    number: step.number,
+                    displayCenter: imagePointToDisplayPoint(step.center),
+                    color: step.color,
+                    radius: max(step.radius * currentDisplayScale, 11)
+                )
             }
         }
     }
 
-    private func arrowPath(start: CGPoint, end: CGPoint, control: CGPoint?, lineWidth: CGFloat) -> Path {
-        Path(CurvedArrowGeometry.path(start: displayPointToImagePoint(start), end: displayPointToImagePoint(end),
-            control: control.map(displayPointToImagePoint), lineWidth: lineWidth))
-            .applying(CGAffineTransform(scaleX: currentDisplayScale, y: currentDisplayScale))
+    private func drawStepBadge(
+        in context: inout GraphicsContext,
+        number: Int,
+        displayCenter: CGPoint,
+        color: ScreenshotAnnotationColor,
+        radius: CGFloat
+    ) {
+        let circleRect = CGRect(
+            x: displayCenter.x - radius,
+            y: displayCenter.y - radius,
+            width: radius * 2,
+            height: radius * 2
+        )
+        let circlePath = Path(ellipseIn: circleRect)
+        context.fill(circlePath, with: .color(color.swiftUIColor))
+
+        let ringColor: Color = (color == .white || color == .yellow)
+            ? Color.black.opacity(0.65)
+            : Color.white.opacity(0.92)
+        context.stroke(
+            Path(ellipseIn: circleRect.insetBy(dx: -1, dy: -1)),
+            with: .color(ringColor),
+            lineWidth: max(2 * currentDisplayScale, 1.5)
+        )
+
+        let labelColor: Color = (color == .white || color == .yellow) ? .black : .white
+        let fontSize = number >= 10 ? radius * 0.96 : radius * 1.12
+        var resolved = context.resolve(
+            Text("\(number)")
+                .font(.system(size: fontSize, weight: .bold, design: .rounded).monospacedDigit())
+        )
+        resolved.shading = .color(labelColor)
+        context.draw(resolved, at: displayCenter, anchor: .center)
     }
 
-    // MARK: - Text Editor
+    private func arrowPath(start: CGPoint, end: CGPoint, control: CGPoint?, lineWidth: CGFloat) -> Path {
+        Path(CurvedArrowGeometry.path(
+            start: displayPointToImagePoint(start),
+            end: displayPointToImagePoint(end),
+            control: control.map(displayPointToImagePoint),
+            lineWidth: lineWidth
+        ))
+        .applying(CGAffineTransform(scaleX: currentDisplayScale, y: currentDisplayScale))
+    }
+
+    // MARK: - Text Draft Management
 
     private func draftTextEditor(at origin: CGPoint) -> some View {
         let fontSize = max(viewModel.textFontSize * currentDisplayScale, 14)
         let width = max(24, min(320, currentImageRect.width - origin.x - 8))
         let height = max(24, min(textEditorHeight, currentImageRect.height - origin.y - 8))
         return InlineTextEditor(
-            text: $draftText, fontSize: fontSize,
+            text: $draftText,
+            fontSize: fontSize,
             fontWeight: viewModel.textIsBold ? .bold : .regular,
-            isItalic: viewModel.textIsItalic, isUnderline: viewModel.textIsUnderline,
-            textColor: NSColor(viewModel.selectedColor.swiftUIColor), focused: isTextFieldFocused,
-            onCommit: { commitTextDraftIfNeeded() }, onEscape: { discardDraftText() },
+            isItalic: viewModel.textIsItalic,
+            isUnderline: viewModel.textIsUnderline,
+            textColor: NSColor(viewModel.selectedColor.swiftUIColor),
+            focused: isTextFieldFocused,
+            onCommit: { commitTextDraftIfNeeded() },
+            onEscape: { discardDraftText() },
             onHeightChange: { textEditorHeight = $0 }
         )
         .frame(width: width, height: height)
-        .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous)
-            .stroke(Color.accentColor, lineWidth: 1).padding(-3).allowsHitTesting(false))
+        .overlay(
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .stroke(Color.accentColor, lineWidth: 1)
+                .padding(-3)
+                .allowsHitTesting(false)
+        )
         .position(x: origin.x + width / 2, y: origin.y + height / 2)
     }
-
-    private var textOptions: some View {
-        VStack(spacing: 8) {
-            HStack(spacing: 8) {
-                Text("字号").font(.system(size: 12))
-                Stepper("\(Int(viewModel.textFontSize))", value: $viewModel.textFontSize, in: 12...72, step: 2)
-                    .font(.system(size: 12)).monospacedDigit()
-            }
-            HStack(spacing: 8) {
-                textFormatToggle(icon: "bold", title: "加粗", isOn: viewModel.textIsBold) { viewModel.textIsBold.toggle() }
-                textFormatToggle(icon: "italic", title: "斜体", isOn: viewModel.textIsItalic) { viewModel.textIsItalic.toggle() }
-                textFormatToggle(icon: "underline", title: "下划线", isOn: viewModel.textIsUnderline) { viewModel.textIsUnderline.toggle() }
-                Spacer()
-                Button("完成") { commitTextDraftIfNeeded() }.disabled(draftTextOrigin == nil)
-                    .help("⌘Enter 完成，Enter 换行，Esc 取消")
-            }
-        }
-        .foregroundStyle(.primary)
-    }
-
-    // MARK: - Text Draft Management
 
     private func switchTool(to tool: ScreenshotEditorTool) {
         commitTextDraftIfNeeded()
@@ -1191,10 +871,15 @@ struct ScreenshotEditorRootView: View {
         }
 
         let annotation = ScreenshotEditorAnnotation.text(TextAnnotation(
-            origin: displayPointToImagePoint(draftTextOrigin), text: draftText,
-            color: viewModel.selectedColor, fontSize: viewModel.textFontSize,
-            isBold: viewModel.textIsBold, isItalic: viewModel.textIsItalic, isUnderline: viewModel.textIsUnderline,
-            maxWidth: max(24, min(320, currentImageRect.width - draftTextOrigin.x - 8)) / currentDisplayScale))
+            origin: displayPointToImagePoint(draftTextOrigin),
+            text: draftText,
+            color: viewModel.selectedColor,
+            fontSize: viewModel.textFontSize,
+            isBold: viewModel.textIsBold,
+            isItalic: viewModel.textIsItalic,
+            isUnderline: viewModel.textIsUnderline,
+            maxWidth: max(24, min(320, currentImageRect.width - draftTextOrigin.x - 8)) / currentDisplayScale
+        ))
         if let index = editingTextIndex, viewModel.annotations.indices.contains(index) {
             viewModel.annotations[index] = annotation
         } else {
@@ -1215,8 +900,8 @@ struct ScreenshotEditorRootView: View {
 
     private var cropHandleOverlay: some View {
         CropHandleHitView(
-            rect: isCropDragging ? (cropAdjustRect ?? currentImageRect) : currentImageRect,
-            tolerance: cropHandleHitTolerance
+            rect: displayImageRect,
+            tolerance: EditorCropGeometry.hitTolerance
         )
         .gesture(cropDragGesture)
         .frame(width: layout.screenSize.width, height: layout.screenSize.height)
@@ -1227,128 +912,43 @@ struct ScreenshotEditorRootView: View {
         DragGesture(minimumDistance: 2, coordinateSpace: .local)
             .onChanged { value in
                 let point = value.startLocation
-                if cropDragEdge == nil {
+                if cropDragSession == nil {
                     viewModel.cancelTextExtraction()
                     commitTextDraftIfNeeded()
-                    let targetRect = isCropDragging ? (cropAdjustRect ?? currentImageRect) : currentImageRect
-                    cropDragEdge = cropEdge(at: point, in: targetRect)
-                    cropDragStart = point
-                    cropOriginalRect = targetRect
-                    isCropDragging = true
+                    let targetRect = displayImageRect
+                    cropDragSession = CropDragSession(
+                        edge: EditorCropGeometry.hitEdge(at: point, in: targetRect),
+                        startPoint: point,
+                        originalRect: targetRect,
+                        adjustedRect: targetRect
+                    )
                 }
 
-                guard let edge = cropDragEdge,
-                      let originalRect = cropOriginalRect else { return }
-
-                let dx = value.location.x - (cropDragStart?.x ?? value.location.x)
-                let dy = value.location.y - (cropDragStart?.y ?? value.location.y)
-
-                cropAdjustRect = adjustedCropRect(originalRect, edge: edge, dx: dx, dy: dy)
+                guard var session = cropDragSession else { return }
+                let dx = value.location.x - session.startPoint.x
+                let dy = value.location.y - session.startPoint.y
+                session.adjustedRect = EditorCropGeometry.adjustedRect(
+                    session.originalRect,
+                    edge: session.edge,
+                    dx: dx,
+                    dy: dy,
+                    screenSize: layout.screenSize
+                )
+                cropDragSession = session
             }
             .onEnded { _ in
-                if let finalRect = cropAdjustRect {
+                if let finalRect = cropDragSession?.adjustedRect {
                     applyCropAdjustment(finalRect)
                     currentImageRect = finalRect
                 }
-                cropDragEdge = nil
-                cropDragStart = nil
-                cropOriginalRect = nil
-                isCropDragging = false
-                cropAdjustRect = nil
+                cropDragSession = nil
             }
-    }
-
-    private func cropEdge(at point: CGPoint, in rect: CGRect) -> CropEdge? {
-        let ht = cropHandleHitTolerance + cropHandleSize / 2
-        let corners: [(CropEdge, CGPoint)] = [
-            (.topLeft, CGPoint(x: rect.minX, y: rect.minY)),
-            (.topRight, CGPoint(x: rect.maxX, y: rect.minY)),
-            (.bottomLeft, CGPoint(x: rect.minX, y: rect.maxY)),
-            (.bottomRight, CGPoint(x: rect.maxX, y: rect.maxY)),
-        ]
-        for (edge, center) in corners {
-            if hypot(point.x - center.x, point.y - center.y) <= ht { return edge }
-        }
-
-        let midpoints: [(CropEdge, CGPoint)] = [
-            (.top, CGPoint(x: rect.midX, y: rect.minY)),
-            (.bottom, CGPoint(x: rect.midX, y: rect.maxY)),
-            (.left, CGPoint(x: rect.minX, y: rect.midY)),
-            (.right, CGPoint(x: rect.maxX, y: rect.midY)),
-        ]
-        for (edge, center) in midpoints {
-            if hypot(point.x - center.x, point.y - center.y) <= ht { return edge }
-        }
-
-        let et = cropHandleHitTolerance
-        if abs(point.y - rect.minY) <= et, point.x >= rect.minX, point.x <= rect.maxX { return .top }
-        if abs(point.y - rect.maxY) <= et, point.x >= rect.minX, point.x <= rect.maxX { return .bottom }
-        if abs(point.x - rect.minX) <= et, point.y >= rect.minY, point.y <= rect.maxY { return .left }
-        if abs(point.x - rect.maxX) <= et, point.y >= rect.minY, point.y <= rect.maxY { return .right }
-
-        return .move
-    }
-
-    private func adjustedCropRect(_ original: CGRect, edge: CropEdge, dx: CGFloat, dy: CGFloat) -> CGRect {
-        var minX = original.minX
-        var minY = original.minY
-        var maxX = original.maxX
-        var maxY = original.maxY
-        let minSize: CGFloat = 40
-        let screenW = layout.screenSize.width
-        let screenH = layout.screenSize.height
-
-        switch edge {
-        case .topLeft:     minX += dx; minY += dy
-        case .top:         minY += dy
-        case .topRight:    maxX += dx; minY += dy
-        case .left:        minX += dx
-        case .right:       maxX += dx
-        case .bottomLeft:  minX += dx; maxY += dy
-        case .bottom:      maxY += dy
-        case .bottomRight: maxX += dx; maxY += dy
-        case .move:
-            var newOriginX = original.minX + dx
-            var newOriginY = original.minY + dy
-            newOriginX = max(0, min(newOriginX, screenW - original.width))
-            newOriginY = max(0, min(newOriginY, screenH - original.height))
-            return CGRect(x: newOriginX, y: newOriginY, width: original.width, height: original.height).integral
-        }
-
-        if maxX - minX < minSize {
-            switch edge {
-            case .topLeft, .left, .bottomLeft: minX = maxX - minSize
-            default: maxX = minX + minSize
-            }
-        }
-        if maxY - minY < minSize {
-            switch edge {
-            case .topLeft, .top, .topRight: minY = maxY - minSize
-            default: maxY = minY + minSize
-            }
-        }
-
-        minX = max(0, minX)
-        minY = max(0, minY)
-        maxX = min(screenW, maxX)
-        maxY = min(screenH, maxY)
-
-        return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY).integral
     }
 
     private func applyCropAdjustment(_ screenRect: CGRect) {
         guard viewModel.cropInfo != nil else { return }
-
-        let newSelectionRect = CGRect(
-            x: screenRect.minX,
-            y: screenRect.minY,
-            width: screenRect.width,
-            height: screenRect.height
-        )
-
-        guard newSelectionRect.width >= 8, newSelectionRect.height >= 8 else { return }
-
-        viewModel.recrop(newRect: newSelectionRect, oldRect: currentImageRect)
+        guard screenRect.width >= 8, screenRect.height >= 8 else { return }
+        viewModel.recrop(newRect: screenRect, oldRect: currentImageRect)
     }
 
     // MARK: - Coordinate Conversion
@@ -1368,17 +968,11 @@ struct ScreenshotEditorRootView: View {
     }
 
     private func imagePointToDisplayPoint(_ point: CGPoint) -> CGPoint {
-        CGPoint(
-            x: point.x * currentDisplayScale,
-            y: point.y * currentDisplayScale
-        )
+        CGPoint(x: point.x * currentDisplayScale, y: point.y * currentDisplayScale)
     }
 
     private func displayPointToImagePoint(_ point: CGPoint) -> CGPoint {
-        CGPoint(
-            x: point.x / currentDisplayScale,
-            y: point.y / currentDisplayScale
-        )
+        CGPoint(x: point.x / currentDisplayScale, y: point.y / currentDisplayScale)
     }
 
     private func imageRectToDisplayRect(_ rect: CGRect) -> CGRect {
@@ -1405,245 +999,8 @@ struct ScreenshotEditorRootView: View {
 
     private var hasVisibleMosaicContent: Bool {
         viewModel.annotations.contains { annotation in
-            if case .mosaic = annotation {
-                return true
-            }
+            if case .mosaic = annotation { return true }
             return false
         } || !draftMosaicPoints.isEmpty
     }
-}
-
-// MARK: - Inline Text Editor (WeChat-style)
-
-struct InlineTextEditor: NSViewRepresentable {
-    @Binding var text: String
-    var fontSize: CGFloat
-    var fontWeight: NSFont.Weight
-    var isItalic: Bool
-    var isUnderline: Bool
-    var textColor: NSColor
-    var focused: Bool
-    var onCommit: () -> Void
-    var onEscape: () -> Void
-    var onHeightChange: (CGFloat) -> Void = { _ in }
-
-    func makeNSView(context: Context) -> NSScrollView {
-        let scrollView = InlineTextScrollView()
-        scrollView.drawsBackground = false
-        scrollView.hasVerticalScroller = false
-        scrollView.hasHorizontalScroller = false
-        scrollView.borderType = .noBorder
-        scrollView.autohidesScrollers = true
-
-        let textView = InlineTextView()
-        textView.delegate = context.coordinator
-        textView.drawsBackground = false
-        textView.isEditable = true
-        textView.isSelectable = true
-        textView.allowsUndo = true
-        textView.isRichText = false
-        textView.textContainerInset = NSSize(width: 0, height: 0)
-        textView.textContainer?.lineFragmentPadding = 0
-        textView.textContainer?.widthTracksTextView = true
-        textView.textContainer?.containerSize = NSSize(width: 300, height: CGFloat.greatestFiniteMagnitude)
-        textView.minSize = .zero
-        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
-        textView.isVerticallyResizable = true
-        textView.isHorizontallyResizable = false
-
-        scrollView.documentView = textView
-
-        context.coordinator.textView = textView
-        context.coordinator.scrollView = scrollView
-        scrollView.onLayout = { [weak coordinator = context.coordinator] in coordinator?.updateTextSize() }
-        textView.onCommit = { [weak coordinator = context.coordinator] in coordinator?.parent.onCommit() }
-        textView.wantsKeyboardFocus = focused
-
-        return scrollView
-    }
-
-    func updateNSView(_ scrollView: NSScrollView, context: Context) {
-        guard let textView = scrollView.documentView as? NSTextView else { return }
-        context.coordinator.parent = self
-
-        // Focus immediately when attached; retain native IME ownership during composition.
-        (textView as? InlineTextView)?.wantsKeyboardFocus = focused
-        guard !textView.hasMarkedText() else { return }
-        let style = Style(fontSize: fontSize, weight: fontWeight, italic: isItalic, underline: isUnderline, color: textColor)
-        let styleChanged = context.coordinator.appliedStyle != style
-        let replacedText = textView.string != text
-        if styleChanged || replacedText {
-            let selection = textView.selectedRange()
-            let font = makeFont()
-            let paragraph = NSMutableParagraphStyle()
-            paragraph.lineBreakMode = .byWordWrapping
-            var attrs: [NSAttributedString.Key: Any] = [
-                .font: font, .foregroundColor: textColor, .paragraphStyle: paragraph
-            ]
-            if isUnderline { attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue }
-            textView.textStorage?.beginEditing()
-            if styleChanged {
-                textView.font = font
-                textView.textColor = textColor
-                textView.defaultParagraphStyle = paragraph
-            }
-            if replacedText { textView.string = text }
-            textView.typingAttributes = attrs
-            textView.textStorage?.setAttributes(attrs, range: NSRange(location: 0, length: textView.string.utf16.count))
-            textView.textStorage?.endEditing()
-            if replacedText {
-                textView.setSelectedRange(NSRange(location: textView.string.utf16.count, length: 0))
-            } else if selection.location <= textView.string.utf16.count {
-                textView.setSelectedRange(NSRange(location: selection.location,
-                    length: min(selection.length, textView.string.utf16.count - selection.location)))
-            }
-            context.coordinator.appliedStyle = style
-            context.coordinator.needsTextMeasurement = true
-        }
-        context.coordinator.updateTextSize()
-    }
-
-    struct Style: Equatable {
-        let fontSize: CGFloat
-        let weight: NSFont.Weight
-        let italic: Bool
-        let underline: Bool
-        let color: NSColor
-    }
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(self)
-    }
-
-    private func makeFont() -> NSFont {
-        var traits: NSFontDescriptor.SymbolicTraits = []
-        if isItalic { traits.insert(.italic) }
-
-        let descriptor = NSFont.systemFont(ofSize: fontSize, weight: fontWeight)
-            .fontDescriptor
-            .withSymbolicTraits(traits)
-
-        return NSFont(descriptor: descriptor, size: fontSize) ?? NSFont.systemFont(ofSize: fontSize, weight: fontWeight)
-    }
-
-    @MainActor
-    final class Coordinator: NSObject, NSTextViewDelegate {
-        var parent: InlineTextEditor
-        weak var textView: NSTextView?
-        weak var scrollView: NSScrollView?
-        var appliedStyle: Style?
-        var needsTextMeasurement = true
-
-        init(_ parent: InlineTextEditor) {
-            self.parent = parent
-        }
-
-        func textDidChange(_ notification: Notification) {
-            guard let textView else { return }
-            parent.text = textView.string
-            needsTextMeasurement = true
-            updateTextSize()
-
-        }
-
-        func textDidBeginEditing(_ notification: Notification) {
-            // Notify that the text view has focus
-        }
-
-        func textDidEndEditing(_ notification: Notification) {
-            // Focus changes to style controls do not commit the draft.
-        }
-
-        func textShouldEndEditing(_ textView: NSText) -> Bool {
-            return true
-        }
-
-        func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
-            if commandSelector == #selector(NSResponder.insertNewline(_:)) {
-                return false
-            }
-            if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
-                parent.onEscape()
-                return true
-            }
-            return false
-        }
-
-        private var reportedHeight: CGFloat = 0
-        private var measuredHeight: CGFloat = 0
-        private var measuredWidth: CGFloat = 0
-        private var isMeasuring = false
-        private var heightNotificationScheduled = false
-
-        func updateTextSize() {
-            guard !isMeasuring, let textView, let scrollView, let container = textView.textContainer,
-                  let manager = textView.layoutManager else { return }
-            isMeasuring = true
-            defer { isMeasuring = false }
-            let width = max(24, scrollView.contentSize.width)
-            if abs(width - measuredWidth) > 0.5 || abs(textView.frame.width - width) > 0.5
-                || abs(container.containerSize.width - width) > 0.5 {
-                // Establish the native view width before measuring. On older
-                // AppKit, widthTracksTextView invalidates wrapping when the
-                // frame changes; measuring first would cache a one-line height.
-                textView.setFrameSize(NSSize(width: width,
-                    height: max(textView.frame.height, scrollView.contentSize.height)))
-                container.containerSize = NSSize(width: width, height: CGFloat.greatestFiniteMagnitude)
-                measuredWidth = container.containerSize.width
-                needsTextMeasurement = true
-            }
-            if needsTextMeasurement {
-                manager.ensureLayout(for: container)
-                measuredHeight = max(parent.fontSize * 1.25 + 4, ceil(manager.usedRect(for: container).height) + 4)
-                needsTextMeasurement = false
-            }
-            let size = NSSize(width: width, height: max(measuredHeight, scrollView.contentSize.height))
-            if textView.frame.size != size { textView.setFrameSize(size) }
-            if abs(measuredHeight - reportedHeight) > 0.5 {
-                reportedHeight = measuredHeight
-                guard !heightNotificationScheduled else { return }
-                heightNotificationScheduled = true
-                DispatchQueue.main.async { [weak self] in
-                    guard let self else { return }
-                    self.heightNotificationScheduled = false
-                    self.parent.onHeightChange(self.reportedHeight)
-                }
-            }
-        }
-
-    }
-}
-
-private final class InlineTextScrollView: NSScrollView {
-    var onLayout: (() -> Void)?
-    override func layout() {
-        super.layout()
-        onLayout?()
-    }
-}
-
-private final class InlineTextView: NSTextView {
-    var onCommit: (() -> Void)?
-    var wantsKeyboardFocus = false { didSet { focusIfNeeded() } }
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        focusIfNeeded()
-    }
-    private func focusIfNeeded() {
-        guard wantsKeyboardFocus, let window, window.firstResponder !== self else { return }
-        window.makeFirstResponder(self)
-    }
-
-    override func keyDown(with event: NSEvent) {
-        if event.keyCode == 36, event.modifierFlags.contains(.command), !hasMarkedText() {
-            onCommit?()
-            return
-        }
-        super.keyDown(with: event)
-    }
-
-    override var acceptsFirstResponder: Bool { true }
-
-
 }

@@ -44,7 +44,7 @@ final class FirstClickTests: XCTestCase {
     func testEditorAcceptsFirstActivationClick() throws {
         let controller = ScreenshotEditorWindowController(
             image: NSImage(size: NSSize(width: 100, height: 100)), sourceRect: nil,
-            onPin: { _ in }, onCopy: { _ in }, onClose: {})
+            onPin: { _ in }, onCopy: { _ in true }, onClose: {})
         defer { controller.close() }
         let surface = try XCTUnwrap(controller.window?.contentView)
         let content = try XCTUnwrap(surface.hitTest(CGPoint(x: surface.bounds.midX, y: surface.bounds.midY)))

@@ -4,40 +4,45 @@ import XCTest
 
 final class FrozenCaptureTests: XCTestCase {
     @MainActor
-    func testFailedFreezeNeverFallsBackToLiveCapture() {
+    func testFailedFreezeNeverFallsBackToLiveCapture() async {
         var captureCount = 0
         let coordinator = CaptureCoordinator(captureDisplayImage: { _ in captureCount += 1; return nil })
         coordinator.captureTimingMode = .freezeFirst
-        XCTAssertFalse(coordinator.prepareCapture(displayIDs: [1]))
-        XCTAssertNil(coordinator.imageForCapture(request: .display(ScreenSelection(
-            displayID: 1, rect: CGRect(x: 0, y: 0, width: 10, height: 10), scaleFactor: 1))))
+        let prepared = await coordinator.prepareCapture(displayIDs: [1])
+        XCTAssertFalse(prepared)
+        let capturedImage = await coordinator.imageForCapture(request: .display(ScreenSelection(
+            displayID: 1, rect: CGRect(x: 0, y: 0, width: 10, height: 10), scaleFactor: 1)))
+        XCTAssertNil(capturedImage)
         XCTAssertEqual(captureCount, 1)
     }
 
     @MainActor
-    func testPartialFreezeAbortsInsteadOfShowingAnUnfrozenScreen() throws {
+    func testPartialFreezeAbortsInsteadOfShowingAnUnfrozenScreen() async throws {
         let frame = try makeFrame(red: 1, blue: 0)
         let coordinator = CaptureCoordinator(captureDisplayImage: { id in id == 1 ? frame : nil })
         coordinator.captureTimingMode = .freezeFirst
-        XCTAssertFalse(coordinator.prepareCapture(displayIDs: [1, 2]))
+        let prepared = await coordinator.prepareCapture(displayIDs: [1, 2])
+        XCTAssertFalse(prepared)
     }
 
     @MainActor
-    func testConfirmationKeepsOriginalFrameAfterDesktopChanges() throws {
+    func testConfirmationKeepsOriginalFrameAfterDesktopChanges() async throws {
         let original = try makeFrame(red: 1, blue: 0)
         let later = try makeFrame(red: 0, blue: 1)
-        var desktop = original
+        let desktop = FixtureDesktop(original)
         var captureCount = 0
         let coordinator = CaptureCoordinator(captureDisplayImage: { _ in
             captureCount += 1
-            return desktop
+            return desktop.frame
         })
         coordinator.captureTimingMode = .freezeFirst
-        XCTAssertTrue(coordinator.prepareCapture(displayIDs: [1]))
-        desktop = later
+        let prepared = await coordinator.prepareCapture(displayIDs: [1])
+        XCTAssertTrue(prepared)
+        desktop.frame = later
         let request = ScreenshotCaptureRequest.area(ScreenSelection(
             displayID: 1, rect: CGRect(x: 2, y: 2, width: 4, height: 4), scaleFactor: 1))
-        let result = try XCTUnwrap(coordinator.imageForCapture(request: request))
+        let capturedImage = await coordinator.imageForCapture(request: request)
+        let result = try XCTUnwrap(capturedImage)
         let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(result.cgImage(forProposedRect: nil, context: nil, hints: nil)))
         let color = try XCTUnwrap(bitmap.colorAt(x: 0, y: 0)?.usingColorSpace(.deviceRGB))
         XCTAssertGreaterThan(color.redComponent, 0.9)
@@ -76,35 +81,39 @@ final class FrozenCaptureTests: XCTestCase {
     }
 
     @MainActor
-    func testLiveModeWaitsUntilConfirmationToCapture() throws {
+    func testLiveModeWaitsUntilConfirmationToCapture() async throws {
         var captures = 0
         let frame = try makeFrame(red: 1, blue: 0)
         let coordinator = CaptureCoordinator(captureDisplayImage: { _ in captures += 1; return frame })
         coordinator.captureTimingMode = .liveSelect
-        XCTAssertTrue(coordinator.prepareCapture(displayIDs: [1]))
+        let prepared = await coordinator.prepareCapture(displayIDs: [1])
+        XCTAssertTrue(prepared)
         XCTAssertEqual(captures, 0)
-        XCTAssertNotNil(coordinator.imageForCapture(request: .display(ScreenSelection(
-            displayID: 1, rect: CGRect(x: 0, y: 0, width: 10, height: 10), scaleFactor: 1))))
+        let capturedImage = await coordinator.imageForCapture(request: .display(ScreenSelection(
+            displayID: 1, rect: CGRect(x: 0, y: 0, width: 10, height: 10), scaleFactor: 1)))
+        XCTAssertNotNil(capturedImage)
         XCTAssertEqual(captures, 1)
     }
 
     @MainActor
-    func testLiveConfirmationFreezesOneFrameForSelectionAndRecrop() throws {
+    func testLiveConfirmationFreezesOneFrameForSelectionAndRecrop() async throws {
         let red = try makeFrame(red: 1, blue: 0)
         let blue = try makeFrame(red: 0, blue: 1)
-        var desktop = red
+        let desktop = FixtureDesktop(red)
         var reads = 0
         let coordinator = CaptureCoordinator(captureDisplayImage: { _ in
             reads += 1
-            return desktop
+            return desktop.frame
         })
         coordinator.captureTimingMode = .liveSelect
-        XCTAssertTrue(coordinator.prepareCapture(displayIDs: [1]))
+        let prepared = await coordinator.prepareCapture(displayIDs: [1])
+        XCTAssertTrue(prepared)
         XCTAssertEqual(reads, 0)
         let request = ScreenshotCaptureRequest.area(ScreenSelection(
             displayID: 1, rect: CGRect(x: 2, y: 2, width: 4, height: 4), scaleFactor: 1))
-        let result = try XCTUnwrap(coordinator.imageForCapture(request: request))
-        desktop = blue
+        let capturedImage = await coordinator.imageForCapture(request: request)
+        let result = try XCTUnwrap(capturedImage)
+        desktop.frame = blue
         let fullFrame = try XCTUnwrap(coordinator.resolveFullScreenImage(displayID: 1).image)
         let model = ScreenshotEditorViewModel(image: result, cropInfo: ScreenshotEditorCropInfo(
             fullScreenImage: fullFrame, selectionRect: CGRect(x: 2, y: 2, width: 4, height: 4),
@@ -124,14 +133,16 @@ final class FrozenCaptureTests: XCTestCase {
     }
 
     @MainActor
-    func testRecropKeepsAnnotationsAndTranslatesThemIntoTheNewCrop() throws {
+    func testRecropKeepsAnnotationsAndTranslatesThemIntoTheNewCrop() async throws {
         let frame = try makeFrame(red: 1, blue: 0)
         let coordinator = CaptureCoordinator(captureDisplayImage: { _ in frame })
         coordinator.captureTimingMode = .liveSelect
-        XCTAssertTrue(coordinator.prepareCapture(displayIDs: [1]))
+        let prepared = await coordinator.prepareCapture(displayIDs: [1])
+        XCTAssertTrue(prepared)
         let request = ScreenshotCaptureRequest.area(ScreenSelection(
             displayID: 1, rect: CGRect(x: 2, y: 2, width: 4, height: 4), scaleFactor: 1))
-        let result = try XCTUnwrap(coordinator.imageForCapture(request: request))
+        let capturedImage = await coordinator.imageForCapture(request: request)
+        let result = try XCTUnwrap(capturedImage)
         let fullFrame = try XCTUnwrap(coordinator.resolveFullScreenImage(displayID: 1).image)
         let model = ScreenshotEditorViewModel(image: result, cropInfo: ScreenshotEditorCropInfo(
             fullScreenImage: fullFrame, selectionRect: CGRect(x: 2, y: 2, width: 4, height: 4),
@@ -173,7 +184,7 @@ final class FrozenCaptureTests: XCTestCase {
     }
 
     @MainActor
-    func testConfirmationExcludesOverlayWithoutReadingCompositedScreen() throws {
+    func testConfirmationExcludesOverlayWithoutReadingCompositedScreen() async throws {
         let frame = try makeFrame(red: 1, blue: 0)
         var capturedReferences: [CGWindowID] = []
         let coordinator = CaptureCoordinator(captureDisplayImage: { _ in
@@ -184,10 +195,13 @@ final class FrozenCaptureTests: XCTestCase {
             return frame
         })
         coordinator.captureTimingMode = .liveSelect
-        XCTAssertTrue(coordinator.prepareCapture(displayIDs: [1]))
-        XCTAssertTrue(coordinator.freezeDisplays([1], belowWindows: [1: 88]))
-        let image = try XCTUnwrap(coordinator.imageForCapture(request: .area(ScreenSelection(
-            displayID: 1, rect: CGRect(x: 1, y: 1, width: 4, height: 4), scaleFactor: 1))))
+        let prepared = await coordinator.prepareCapture(displayIDs: [1])
+        XCTAssertTrue(prepared)
+        let didFreeze = await coordinator.freezeDisplays([1], belowWindows: [1: 88])
+        XCTAssertTrue(didFreeze)
+        let capturedImage = await coordinator.imageForCapture(request: .area(ScreenSelection(
+            displayID: 1, rect: CGRect(x: 1, y: 1, width: 4, height: 4), scaleFactor: 1)))
+        let image = try XCTUnwrap(capturedImage)
         XCTAssertEqual(image.size, NSSize(width: 4, height: 4))
         XCTAssertEqual(capturedReferences, [88])
     }
@@ -231,4 +245,10 @@ final class FrozenCaptureTests: XCTestCase {
         context.fill(CGRect(x: 0, y: 0, width: 10, height: 10))
         return try XCTUnwrap(context.makeImage())
     }
+}
+
+@MainActor
+private final class FixtureDesktop {
+    var frame: CGImage
+    init(_ frame: CGImage) { self.frame = frame }
 }

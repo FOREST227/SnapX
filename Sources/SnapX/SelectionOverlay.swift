@@ -1,3 +1,4 @@
+import SnapXCore
 import AppKit
 import Carbon.HIToolbox
 import Foundation
@@ -7,7 +8,7 @@ import QuartzCore
 final class SelectionOverlayWindowController: NSWindowController {
     let screen: NSScreen
 
-    init(
+    convenience init(
         screen: NSScreen,
         mode: CaptureSelectionMode,
         hotKeyHint: String,
@@ -16,6 +17,33 @@ final class SelectionOverlayWindowController: NSWindowController {
         desktopTopEdge: CGFloat? = nil,
         isEdgeSnappingEnabled: Bool = false,
         edgeSnappingRange: CGFloat = CGFloat(EdgeSnapRange.defaultValue),
+        captureHandler: @escaping (ScreenshotCaptureRequest) -> Void,
+        cancelHandler: @escaping () -> Void
+    ) {
+        self.init(
+            screen: screen,
+            mode: mode,
+            hotKeyHint: hotKeyHint,
+            frozenImage: frozenImage,
+            frozenWindows: frozenWindowInfo?.compactMap(WindowCaptureInfoSnapshot.init(windowInfo:)),
+            desktopTopEdge: desktopTopEdge,
+            isEdgeSnappingEnabled: isEdgeSnappingEnabled,
+            edgeSnappingRange: edgeSnappingRange,
+            captureHandler: captureHandler,
+            cancelHandler: cancelHandler
+        )
+    }
+
+    init(
+        screen: NSScreen,
+        mode: CaptureSelectionMode,
+        hotKeyHint: String,
+        frozenImage: CGImage?,
+        frozenWindows: [WindowCaptureInfoSnapshot]?,
+        desktopTopEdge: CGFloat? = nil,
+        isEdgeSnappingEnabled: Bool = false,
+        edgeSnappingRange: CGFloat = CGFloat(EdgeSnapRange.defaultValue),
+        isOpticalLoupeEnabled: Bool = true,
         captureHandler: @escaping (ScreenshotCaptureRequest) -> Void,
         cancelHandler: @escaping () -> Void
     ) {
@@ -46,10 +74,11 @@ final class SelectionOverlayWindowController: NSWindowController {
             mode: mode,
             hotKeyHint: hotKeyHint,
             frozenImage: frozenImage,
-            frozenWindowInfo: frozenWindowInfo,
+            frozenWindows: frozenWindows,
             desktopTopEdge: desktopTopEdge,
             isEdgeSnappingEnabled: isEdgeSnappingEnabled,
             edgeSnappingRange: edgeSnappingRange,
+            isOpticalLoupeEnabled: isOpticalLoupeEnabled,
             captureHandler: captureHandler,
             cancelHandler: cancelHandler
         )
@@ -67,10 +96,6 @@ final class SelectionOverlayWindowController: NSWindowController {
         window?.isOpaque = true
         window?.backgroundColor = .black
         (window?.contentView as? SelectionOverlayCanvasView)?.freeze(image)
-    }
-
-    func contains(globalRect: CGRect) -> Bool {
-        screen.frame.intersects(globalRect)
     }
 
     override func close() {
@@ -91,214 +116,44 @@ private final class SelectionOverlayWindow: NSWindow {
     override var canBecomeMain: Bool { true }
 }
 
-private struct HighlightedCaptureTarget: Equatable {
-    let highlightRect: CGRect
-    let contentSize: CGSize
-    let displayName: String
-    let captureRequest: ScreenshotCaptureRequest
-}
-
-private final class PassthroughImageView: NSImageView {
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-}
-
-private final class PassthroughChromeView: NSView {
-    let chromeRootLayer = CALayer()
-    override var isFlipped: Bool { true }
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        chromeRootLayer.isGeometryFlipped = true
-        chromeRootLayer.frame = CGRect(origin: .zero, size: frameRect.size)
-        layer = chromeRootLayer
-        wantsLayer = true
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    override func setFrameSize(_ newSize: NSSize) {
-        super.setFrameSize(newSize)
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        chromeRootLayer.frame = CGRect(origin: .zero, size: newSize)
-        CATransaction.commit()
-    }
-}
-
-private final class FloatingPillLabelView: NSView {
-    override var isFlipped: Bool { true }
-    override var wantsUpdateLayer: Bool { true }
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-    private let textField: NSTextField
-    private let padding = CGSize(width: 12, height: 8)
-    private var lastText: String?
-    private var cachedContentSize: CGSize = .zero
-
-    override init(frame frameRect: NSRect) {
-        let field = NSTextField(labelWithString: "")
-        field.font = NSFont.monospacedSystemFont(ofSize: 13, weight: .semibold)
-        field.textColor = .white
-        field.lineBreakMode = .byClipping
-        field.maximumNumberOfLines = 1
-        field.isBezeled = false
-        field.drawsBackground = false
-        field.isEditable = false
-        field.isSelectable = false
-        self.textField = field
-
-        super.init(frame: frameRect)
-        wantsLayer = true
-        needsDisplay = true
-        addSubview(field)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    override func updateLayer() {
-        layer?.cornerRadius = 10
-        layer?.backgroundColor = NSColor.black.withAlphaComponent(0.72).cgColor
-    }
-
-    func update(text: String, near rect: CGRect, in containerBounds: CGRect) {
-        if lastText != text {
-            lastText = text
-            textField.stringValue = text
-            textField.sizeToFit()
-            cachedContentSize = textField.frame.size
-            textField.frame = CGRect(
-                x: padding.width,
-                y: padding.height,
-                width: cachedContentSize.width,
-                height: cachedContentSize.height
-            )
-        }
-
-        let width = cachedContentSize.width + padding.width * 2
-        let height = cachedContentSize.height + padding.height * 2
-        let nextFrame = CGRect(
-            x: min(max(rect.minX, 14), max(containerBounds.width - width - 14, 14)),
-            y: max(rect.minY - height - 10, 14),
-            width: width,
-            height: height
-        )
-        if frame != nextFrame {
-            frame = nextFrame
-        }
-        if isHidden {
-            isHidden = false
-        }
-    }
-}
-
-private final class OverlayInstructionView: NSView {
-    override var isFlipped: Bool { true }
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-    private let titleField: NSTextField
-    private let captionField: NSTextField
-
-    init(title: String, caption: String) {
-        let titleLabel = NSTextField(labelWithString: title)
-        titleLabel.font = NSFont.systemFont(ofSize: 30, weight: .semibold)
-        titleLabel.textColor = .white
-        titleLabel.alignment = .center
-        titleLabel.sizeToFit()
-
-        let captionLabel = NSTextField(labelWithString: caption)
-        captionLabel.font = NSFont.systemFont(ofSize: 14, weight: .medium)
-        captionLabel.textColor = NSColor.white.withAlphaComponent(0.78)
-        captionLabel.alignment = .center
-        captionLabel.sizeToFit()
-
-        self.titleField = titleLabel
-        self.captionField = captionLabel
-
-        let width = max(titleLabel.frame.width, captionLabel.frame.width)
-        let height = titleLabel.frame.height + 12 + captionLabel.frame.height
-        super.init(frame: CGRect(x: 0, y: 0, width: width, height: height))
-
-        titleLabel.frame.origin = CGPoint(x: (width - titleLabel.frame.width) / 2, y: 0)
-        captionLabel.frame.origin = CGPoint(x: (width - captionLabel.frame.width) / 2, y: titleLabel.frame.height + 12)
-        addSubview(titleLabel)
-        addSubview(captionLabel)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    func center(in containerBounds: CGRect) {
-        let origin = CGPoint(
-            x: (containerBounds.width - frame.width) / 2,
-            y: (containerBounds.height - frame.height) / 2
-        )
-        if frame.origin != origin {
-            frame.origin = origin
-        }
-    }
-}
-
 final class SelectionOverlayCanvasView: NSView {
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
-    private static var cachedDockDisplayName: String?
-
     private let dragActivationDistance: CGFloat = 4
     private let screen: NSScreen
     private let mode: CaptureSelectionMode
-    private let hotKeyHint: String
     private let isEdgeSnappingEnabled: Bool
     private let edgeSnappingRange: CGFloat
     private let edgeAnalysis = EdgeSnapAnalysis()
-    private var bypassSnapping = false
-    private var pointerPoint: CGPoint?
-    private var startingAnchor: SnapAnchor?
-    private var confirmedSnapResult: EdgeSnapResult?
-    private var lastRenderedAnchorPreview: CGPoint?
-    private var frozenImage: CGImage?
-    private var frozenWindowInfo: [[String: Any]]?
-    private let hasFrozenWindowSnapshot: Bool
+    private let displayBounds: CGRect
+    private let targetResolver: WindowTargetResolver
+    private let chromeController: SelectionChromeLayerController
+    private let backdropView: PassthroughImageView
+    private let loupeView = OpticalLoupeView(frame: .zero)
     private let captureHandler: (ScreenshotCaptureRequest) -> Void
     private let cancelHandler: () -> Void
 
-    private let displayBounds: CGRect
-    private let currentProcessID = ProcessInfo.processInfo.processIdentifier
+    private var bypassSnapping = false
+    private var isSpaceHeld = false
+    private var translation: (CGRect, CGPoint)?
+    private var pressTarget: HighlightedCaptureTarget?
+    private var pointerPoint: CGPoint?
+    private var startingAnchor: SnapAnchor?
+    private var confirmedSnapResult: EdgeSnapResult?
+    private var frozenImage: CGImage?
     private var trackingArea: NSTrackingArea?
     private var dragStartPoint: CGPoint?
     private var dragCurrentPoint: CGPoint?
     private var isAreaSelectionActive = false
     private var highlightedTarget: HighlightedCaptureTarget?
     private var isPointerInsideScreen = false
-    private var preparedWindowTargets: [HighlightedCaptureTarget]?
-    private var windowInfoCacheTime: CFTimeInterval = 0
-    private let windowInfoCacheInterval: CFTimeInterval = 0.2
-    private let desktopTopEdge: CGFloat
+    private var liveAnalysisStarted = false
 
-    // GPU-composited subviews and zero-backing-store solid CALayers eliminate full-screen CPU redraws.
-    private let backdropView: PassthroughImageView
-    private let chromeView: PassthroughChromeView
-    private let dimTopLayer = CALayer()
-    private let dimBottomLayer = CALayer()
-    private let dimLeftLayer = CALayer()
-    private let dimRightLayer = CALayer()
-    private let outlineLayer = CALayer()
-    private let snappedEdgeLayers: [CALayer] = (0..<4).map { _ in CALayer() }
-    private let anchorHLineLayer = CALayer()
-    private let anchorVLineLayer = CALayer()
-    private let anchorDotLayer = CALayer()
-    private let floatingLabelView: FloatingPillLabelView
-    private var instructionView: OverlayInstructionView?
+    private var usesAreaSelection: Bool {
+        mode == .framed || mode == .ocr
+    }
 
     init(
         frame frameRect: CGRect,
@@ -306,25 +161,38 @@ final class SelectionOverlayCanvasView: NSView {
         mode: CaptureSelectionMode,
         hotKeyHint: String,
         frozenImage: CGImage?,
-        frozenWindowInfo: [[String: Any]]?,
+        frozenWindows: [WindowCaptureInfoSnapshot]?,
         desktopTopEdge: CGFloat? = nil,
         isEdgeSnappingEnabled: Bool = false,
         edgeSnappingRange: CGFloat = CGFloat(EdgeSnapRange.defaultValue),
+        isOpticalLoupeEnabled: Bool = true,
         captureHandler: @escaping (ScreenshotCaptureRequest) -> Void,
         cancelHandler: @escaping () -> Void
     ) {
         self.screen = screen
         self.mode = mode
-        self.hotKeyHint = hotKeyHint
-        self.isEdgeSnappingEnabled = isEdgeSnappingEnabled && mode == .framed
+        self.isEdgeSnappingEnabled = isEdgeSnappingEnabled && (mode == .framed || mode == .ocr)
         self.edgeSnappingRange = CGFloat(EdgeSnapRange.normalized(Double(edgeSnappingRange)))
         self.frozenImage = frozenImage
-        self.frozenWindowInfo = frozenWindowInfo
-        self.hasFrozenWindowSnapshot = frozenWindowInfo != nil
         self.captureHandler = captureHandler
         self.cancelHandler = cancelHandler
-        self.displayBounds = CGDisplayBounds(screen.displayID)
-        self.desktopTopEdge = desktopTopEdge ?? NSScreen.screens.first?.frame.maxY ?? screen.frame.maxY
+        self.loupeView.isEnabled = isOpticalLoupeEnabled && (mode == .framed || mode == .ocr)
+        let displayBounds = CGDisplayBounds(screen.displayID)
+        self.displayBounds = displayBounds
+
+        let resolvedTopEdge = desktopTopEdge ?? ScreenGeometry.desktopTopEdge() ?? screen.frame.maxY
+        self.targetResolver = WindowTargetResolver(
+            screen: screen,
+            displayBounds: displayBounds,
+            desktopTopEdge: resolvedTopEdge,
+            frozenWindows: frozenWindows
+        )
+        self.chromeController = SelectionChromeLayerController(
+            size: frameRect.size,
+            mode: mode,
+            hotKeyHint: hotKeyHint,
+            canSample: frozenImage != nil && isOpticalLoupeEnabled
+        )
 
         let backdrop = PassthroughImageView(frame: CGRect(origin: .zero, size: frameRect.size))
         backdrop.autoresizingMask = [.width, .height]
@@ -338,21 +206,12 @@ final class SelectionOverlayCanvasView: NSView {
         }
         self.backdropView = backdrop
 
-        let chrome = PassthroughChromeView(frame: CGRect(origin: .zero, size: frameRect.size))
-        chrome.autoresizingMask = [.width, .height]
-        self.chromeView = chrome
-
-        let floatingLabel = FloatingPillLabelView(frame: .zero)
-        floatingLabel.isHidden = true
-        self.floatingLabelView = floatingLabel
-
         super.init(frame: frameRect)
         wantsLayer = true
-        configureChromeLayers()
-
         addSubview(backdropView)
-        addSubview(chromeView)
-        addSubview(floatingLabelView)
+        chromeController.attach(to: self)
+        loupeView.layer?.zPosition = 2
+        addSubview(loupeView)
 
         edgeAnalysis.onUpdate = { [weak self] in
             self?.updateStartingAnchor()
@@ -367,53 +226,25 @@ final class SelectionOverlayCanvasView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    private func configureChromeLayers() {
-        let rootLayer = chromeView.chromeRootLayer
-
-        let dimColor = NSColor.black.withAlphaComponent(SelectionChromeStyle.dimOpacity).cgColor
-        for layer in [dimTopLayer, dimBottomLayer, dimLeftLayer, dimRightLayer] {
-            layer.backgroundColor = dimColor
-            layer.isHidden = true
-            rootLayer.addSublayer(layer)
-        }
-
-        outlineLayer.backgroundColor = nil
-        outlineLayer.isHidden = true
-        rootLayer.addSublayer(outlineLayer)
-
-        let snappedColor = SelectionChromeStyle.snappedEdgeNSColor.cgColor
-        for layer in snappedEdgeLayers {
-            layer.backgroundColor = snappedColor
-            layer.isHidden = true
-            rootLayer.addSublayer(layer)
-        }
-
-        for layer in [anchorHLineLayer, anchorVLineLayer, anchorDotLayer] {
-            layer.isHidden = true
-            rootLayer.addSublayer(layer)
-        }
-        anchorDotLayer.cornerRadius = 4
-        anchorDotLayer.borderWidth = 1
-        anchorDotLayer.borderColor = NSColor.white.cgColor
+    func stopEdgeAnalysis() {
+        liveAnalysisStarted = false
+        edgeAnalysis.stop()
     }
 
-    func stopEdgeAnalysis() { edgeAnalysis.stop() }
-
     func tearDown() {
-        edgeAnalysis.stop()
+        stopEdgeAnalysis()
         frozenImage = nil
-        frozenWindowInfo = nil
-        preparedWindowTargets = nil
+        loupeView.clearSample()
+        targetResolver.reset()
         backdropView.image = nil
     }
 
     func freeze(_ image: CGImage) {
-        edgeAnalysis.stop()
+        stopEdgeAnalysis()
         frozenImage = image
         backdropView.image = NSImage(cgImage: image, size: bounds.size)
         backdropView.isHidden = false
         updateChrome()
-        CATransaction.flush()
     }
 
     override func layout() {
@@ -423,52 +254,65 @@ final class SelectionOverlayCanvasView: NSView {
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
+        chromeController.invalidate()
+        updateChrome()
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        chromeController.invalidate()
         updateChrome()
     }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         window?.makeFirstResponder(self)
-        if window == nil { edgeAnalysis.stop() }
-        else if isEdgeSnappingEnabled {
+        if window == nil {
+            stopEdgeAnalysis()
+            loupeView.clearSample()
+            return
+        } else if isEdgeSnappingEnabled {
             if let image = frozenImage {
                 edgeAnalysis.start(size: bounds.size, continuous: false, image: { image })
-            } else { startLiveEdgeAnalysis() }
+            } else if screen.frame.contains(NSEvent.mouseLocation) {
+                startLiveEdgeAnalysis()
+            }
         }
         refreshHoverState()
     }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-
         if let trackingArea {
             removeTrackingArea(trackingArea)
         }
-
-        let trackingArea = NSTrackingArea(
+        let area = NSTrackingArea(
             rect: bounds,
             options: [.activeAlways, .inVisibleRect, .mouseEnteredAndExited, .mouseMoved],
             owner: self,
             userInfo: nil
         )
-        addTrackingArea(trackingArea)
-        self.trackingArea = trackingArea
+        addTrackingArea(area)
+        trackingArea = area
     }
 
     override func mouseDown(with event: NSEvent) {
         let point = clampedPoint(for: event)
-
         switch mode {
-        case .framed:
+        case .framed, .ocr:
             isPointerInsideScreen = true
+            startLiveEdgeAnalysis()
             confirmedSnapResult = nil
             bypassSnapping = event.modifierFlags.contains(.option)
+            translation = nil
             dragStartPoint = point
             dragCurrentPoint = point
+            pointerPoint = point
             startingAnchor = nil
             updateStartingAnchor()
             isAreaSelectionActive = false
             updateHighlightedTarget(at: point, forceRedraw: true)
+            pressTarget = highlightedTarget
 
         case .display:
             isPointerInsideScreen = true
@@ -477,15 +321,35 @@ final class SelectionOverlayCanvasView: NSView {
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard mode == .framed else { return }
-
+        guard usesAreaSelection, let start = dragStartPoint else { return }
         let point = clampedPoint(for: event)
+        let nextBypass = event.modifierFlags.contains(.option)
+        // Analysis, frame, appearance and modifier changes refresh the chrome separately.
+        // Never merge a space-drag transition or a change of snapping policy.
+        if isAreaSelectionActive, !isSpaceHeld, translation == nil,
+           dragCurrentPoint == point, pointerPoint == point, nextBypass == bypassSnapping {
+            return
+        }
+        pointerPoint = point
+        bypassSnapping = nextBypass
 
-        guard let dragStartPoint else { return }
+        // Hold Space while dragging to translate the selection rectangle (native macOS ⌘⇧4 & Snipaste muscle memory).
+        if isAreaSelectionActive, isSpaceHeld, let current = dragCurrentPoint {
+            if translation == nil, let rect = snapResult?.rect { translation = (rect, current) }
+            if let (rect, anchor) = translation {
+                let moved = ImageGeometry.translate(rect, delta: CGSize(width: point.x - anchor.x, height: point.y - anchor.y), within: bounds)
+                startingAnchor = nil
+                let forwardX = start.x <= current.x, forwardY = start.y <= current.y
+                dragStartPoint = CGPoint(x: forwardX ? moved.minX : moved.maxX, y: forwardY ? moved.minY : moved.maxY)
+                dragCurrentPoint = CGPoint(x: forwardX ? moved.maxX : moved.minX, y: forwardY ? moved.maxY : moved.minY)
+                updateChrome()
+                return
+            }
+        }
+        translation = nil
         dragCurrentPoint = point
-        bypassSnapping = event.modifierFlags.contains(.option)
         if !isAreaSelectionActive,
-           dragDistance(from: dragStartPoint, to: point) >= dragActivationDistance {
+           hypot(point.x - start.x, point.y - start.y) >= dragActivationDistance {
             isAreaSelectionActive = true
         }
         updateChrome()
@@ -496,11 +360,15 @@ final class SelectionOverlayCanvasView: NSView {
         let bypassChanged = bypassSnapping != nextBypass
         bypassSnapping = nextBypass
         let point = clampedPoint(for: event)
+        pointerPoint = point
 
         switch mode {
-        case .framed:
+        case .framed, .ocr:
             let entered = !isPointerInsideScreen
-            if entered { isPointerInsideScreen = true }
+            if entered {
+                isPointerInsideScreen = true
+                startLiveEdgeAnalysis()
+            }
             updateHighlightedTarget(at: point, forceRedraw: entered || bypassChanged)
 
         case .display:
@@ -515,13 +383,15 @@ final class SelectionOverlayCanvasView: NSView {
         let point = clampedPoint(for: event)
 
         switch mode {
-        case .framed:
+        case .framed, .ocr:
             bypassSnapping = event.modifierFlags.contains(.option)
-            dragCurrentPoint = point
+            if !isSpaceHeld && translation == nil {
+                dragCurrentPoint = point
+            }
             let shouldTreatAsAreaSelection: Bool
             if let dragStartPoint {
-                shouldTreatAsAreaSelection =
-                    isAreaSelectionActive || dragDistance(from: dragStartPoint, to: point) >= dragActivationDistance
+                shouldTreatAsAreaSelection = isAreaSelectionActive
+                    || hypot(point.x - dragStartPoint.x, point.y - dragStartPoint.y) >= dragActivationDistance
             } else {
                 shouldTreatAsAreaSelection = isAreaSelectionActive
             }
@@ -535,9 +405,13 @@ final class SelectionOverlayCanvasView: NSView {
 
             defer {
                 dragStartPoint = nil
+                if !isPointerInsideScreen && liveAnalysisStarted { stopEdgeAnalysis() }
                 dragCurrentPoint = nil
                 isAreaSelectionActive = false
+                isSpaceHeld = false
+                translation = nil
                 startingAnchor = nil
+                loupeView.isHidden = true
                 updateChrome()
             }
 
@@ -546,26 +420,24 @@ final class SelectionOverlayCanvasView: NSView {
                     NSSound.beep()
                     return
                 }
-
                 confirmAreaSelection(rect, edges: resolvedSnap?.edges ?? [])
                 return
             }
 
+            targetResolver.invalidateLiveTargets()
             updateHighlightedTarget(at: point)
-            guard let highlightedTarget else {
+            guard let highlightedTarget, highlightedTarget == pressTarget else {
                 NSSound.beep()
                 return
             }
-
             captureHandler(highlightedTarget.captureRequest)
 
         case .display:
             isPointerInsideScreen = true
-            guard let displaySelection = makeFullScreenSelection() else {
+            guard let displaySelection = targetResolver.makeScreenSelection(with: CGRect(origin: .zero, size: screen.frame.size)) else {
                 cancelHandler()
                 return
             }
-
             captureHandler(.display(displaySelection))
         }
     }
@@ -577,24 +449,33 @@ final class SelectionOverlayCanvasView: NSView {
         updateChrome()
     }
 
-    private func startLiveEdgeAnalysis() {
-        guard let window else { return }
-        let windowID = CGWindowID(window.windowNumber)
-        let captureBounds = displayBounds
-        // Read below our overlay, so selection borders and dimming never become snap candidates.
-        // These analysis frames are separate from the final confirmation capture.
-        edgeAnalysis.start(size: bounds.size, continuous: true) {
-            CGWindowListCreateImage(captureBounds, .optionOnScreenBelowWindow, windowID, .bestResolution)
-        }
-    }
-
     override func keyDown(with event: NSEvent) {
         if event.keyCode == UInt16(kVK_Escape) {
             cancelHandler()
             return
         }
-
+        if event.keyCode == UInt16(kVK_Space) {
+            isSpaceHeld = true
+            return
+        }
+        if event.keyCode == UInt16(kVK_ANSI_C), !loupeView.isHidden,
+           let sample = loupeView.currentSample {
+            let useP3 = event.modifierFlags.contains(.shift)
+            let copied = useP3 ? sample.displayP3CSSString : sample.hexString
+            guard PasteboardHelper.copyText(copied) else { NSSound.beep(); return }
+            cancelHandler()
+            FloatingToastHUD.shared.show(message: "已复制色值 \(copied)", symbol: "eyedropper.halffull")
+            return
+        }
         super.keyDown(with: event)
+    }
+
+    override func keyUp(with event: NSEvent) {
+        if event.keyCode == UInt16(kVK_Space) {
+            isSpaceHeld = false
+            return
+        }
+        super.keyUp(with: event)
     }
 
     override func rightMouseDown(with event: NSEvent) {
@@ -602,272 +483,53 @@ final class SelectionOverlayCanvasView: NSView {
     }
 
     override func mouseEntered(with event: NSEvent) {
+        isPointerInsideScreen = true
+        startLiveEdgeAnalysis()
+        let point = clampedPoint(for: event)
+        pointerPoint = point
         switch mode {
-        case .framed:
-            isPointerInsideScreen = true
-            updateHighlightedTarget(at: clampedPoint(for: event), forceRedraw: true)
-
+        case .framed, .ocr:
+            updateHighlightedTarget(at: point, forceRedraw: true)
         case .display:
-            isPointerInsideScreen = true
             updateChrome()
         }
     }
 
     override func mouseExited(with event: NSEvent) {
-        switch mode {
-        case .framed:
-            isPointerInsideScreen = false
+        isPointerInsideScreen = false
+        if liveAnalysisStarted && dragStartPoint == nil { stopEdgeAnalysis() }
+        loupeView.isHidden = true
+        loupeView.resetHysteresis()
+        if usesAreaSelection {
             highlightedTarget = nil
             NSCursor.arrow.set()
-            updateChrome()
-
-        case .display:
-            isPointerInsideScreen = false
-            updateChrome()
         }
+        updateChrome()
     }
 
-    private func updateChrome() {
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        defer { CATransaction.commit() }
-
-        let activeSnapResult = mode == .framed ? snapResult : nil
-        let areaRect = activeSnapResult?.rect
-        let highlightRect = areaRect == nil ? highlightedTargetRect : nil
-
-        let cutoutRect: CGRect?
-        switch mode {
-        case .framed:
-            cutoutRect = areaRect ?? highlightRect
-        case .display:
-            cutoutRect = isPointerInsideScreen ? bounds : nil
+    var snapResult: EdgeSnapResult? {
+        if let confirmedSnapResult { return confirmedSnapResult }
+        guard let raw = rawAreaSelectionRect else { return nil }
+        guard translation == nil, isEdgeSnappingEnabled, let map = edgeAnalysis.map,
+              let start = dragStartPoint, let end = dragCurrentPoint else {
+            return EdgeSnapResult(rect: raw, edges: [])
         }
-
-        updateDimLayers(cutoutRect: cutoutRect)
-
-        var frameAccentCGColor: CGColor?
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            frameAccentCGColor = SelectionChromeStyle.frameNSColor.cgColor
-        }
-        let accentCGColor = frameAccentCGColor ?? NSColor.systemBlue.cgColor
-
-        switch mode {
-        case .framed:
-            if let areaRect {
-                updateOutlineLayer(
-                    rect: areaRect,
-                    cornerRadius: SelectionChromeStyle.frameCornerRadius,
-                    lineWidth: SelectionChromeStyle.frameLineWidth,
-                    color: accentCGColor
-                )
-                updateSnappedEdgeLayers(for: activeSnapResult)
-                floatingLabelView.update(
-                    text: "\(Int(areaRect.width)) × \(Int(areaRect.height))" + snappingHint(for: activeSnapResult),
-                    near: areaRect,
-                    in: bounds
-                )
-                setInstructionVisible(false)
-            } else if let highlightRect, let highlightedTarget {
-                updateOutlineLayer(
-                    rect: highlightRect,
-                    cornerRadius: 10,
-                    lineWidth: 2,
-                    color: NSColor.white.withAlphaComponent(0.92).cgColor
-                )
-                hideSnappedEdgeLayers()
-                floatingLabelView.update(
-                    text: "\(highlightedTarget.displayName) • \(Int(highlightedTarget.contentSize.width)) × \(Int(highlightedTarget.contentSize.height))",
-                    near: highlightRect,
-                    in: bounds
-                )
-                setInstructionVisible(false)
-            } else {
-                outlineLayer.isHidden = true
-                hideSnappedEdgeLayers()
-                floatingLabelView.isHidden = true
-                setInstructionVisible(true)
-            }
-
-        case .display:
-            hideSnappedEdgeLayers()
-            if isPointerInsideScreen {
-                let displayHighlightRect = bounds.insetBy(dx: 8, dy: 8)
-                updateOutlineLayer(
-                    rect: displayHighlightRect,
-                    cornerRadius: 10,
-                    lineWidth: 2,
-                    color: NSColor.white.withAlphaComponent(0.92).cgColor
-                )
-                floatingLabelView.update(
-                    text: "整个屏幕 • \(Int(bounds.width)) × \(Int(bounds.height))",
-                    near: displayHighlightRect,
-                    in: bounds
-                )
-                setInstructionVisible(false)
-            } else {
-                outlineLayer.isHidden = true
-                floatingLabelView.isHidden = true
-                setInstructionVisible(true)
-            }
-        }
-
-        if mode == .framed {
-            updateAnchorPreviewLayers(using: activeSnapResult, accentColor: accentCGColor)
-        } else {
-            hideAnchorPreviewLayers()
-        }
+        return EdgeSnapper.snap(
+            from: start,
+            to: end,
+            map: map,
+            anchor: startingAnchor,
+            bypass: bypassSnapping,
+            tolerance: edgeSnappingRange
+        )
     }
 
-    private func updateDimLayers(cutoutRect: CGRect?) {
-        let width = bounds.width
-        let height = bounds.height
-
-        guard let cutoutRect else {
-            dimTopLayer.frame = bounds
-            dimTopLayer.isHidden = false
-            dimBottomLayer.isHidden = true
-            dimLeftLayer.isHidden = true
-            dimRightLayer.isHidden = true
-            return
-        }
-
-        let r = cutoutRect.intersection(bounds)
-        if r.isNull || r.isEmpty {
-            dimTopLayer.frame = bounds
-            dimTopLayer.isHidden = false
-            dimBottomLayer.isHidden = true
-            dimLeftLayer.isHidden = true
-            dimRightLayer.isHidden = true
-            return
-        }
-
-        let topHeight = r.minY
-        if topHeight > 0 {
-            dimTopLayer.frame = CGRect(x: 0, y: 0, width: width, height: topHeight)
-            dimTopLayer.isHidden = false
-        } else {
-            dimTopLayer.isHidden = true
-        }
-
-        let bottomHeight = height - r.maxY
-        if bottomHeight > 0 {
-            dimBottomLayer.frame = CGRect(x: 0, y: r.maxY, width: width, height: bottomHeight)
-            dimBottomLayer.isHidden = false
-        } else {
-            dimBottomLayer.isHidden = true
-        }
-
-        let leftWidth = r.minX
-        if leftWidth > 0 && r.height > 0 {
-            dimLeftLayer.frame = CGRect(x: 0, y: r.minY, width: leftWidth, height: r.height)
-            dimLeftLayer.isHidden = false
-        } else {
-            dimLeftLayer.isHidden = true
-        }
-
-        let rightWidth = width - r.maxX
-        if rightWidth > 0 && r.height > 0 {
-            dimRightLayer.frame = CGRect(x: r.maxX, y: r.minY, width: rightWidth, height: r.height)
-            dimRightLayer.isHidden = false
-        } else {
-            dimRightLayer.isHidden = true
-        }
-    }
-
-    private func updateOutlineLayer(rect: CGRect, cornerRadius: CGFloat, lineWidth: CGFloat, color: CGColor) {
-        let half = lineWidth / 2
-        outlineLayer.frame = rect.insetBy(dx: -half, dy: -half)
-        outlineLayer.borderWidth = lineWidth
-        outlineLayer.cornerRadius = cornerRadius + half
-        outlineLayer.borderColor = color
-        outlineLayer.isHidden = false
-    }
-
-    private func updateSnappedEdgeLayers(for result: EdgeSnapResult?) {
-        guard let result, !result.edges.isEmpty else {
-            hideSnappedEdgeLayers()
-            return
-        }
-
-        let thickness: CGFloat = 2
-        let half = thickness / 2
-        for (index, layer) in snappedEdgeLayers.enumerated() {
-            guard index < result.edges.count else {
-                layer.isHidden = true
-                continue
-            }
-            let edge = result.edges[index]
-            if edge.axis == .horizontal {
-                let y = abs(edge.position - result.rect.minY) < abs(edge.position - result.rect.maxY)
-                    ? result.rect.minY : result.rect.maxY
-                layer.frame = CGRect(x: result.rect.minX, y: y - half, width: result.rect.width, height: thickness)
-            } else {
-                let x = abs(edge.position - result.rect.minX) < abs(edge.position - result.rect.maxX)
-                    ? result.rect.minX : result.rect.maxX
-                layer.frame = CGRect(x: x - half, y: result.rect.minY, width: thickness, height: result.rect.height)
-            }
-            layer.isHidden = false
-        }
-    }
-
-    private func hideSnappedEdgeLayers() {
-        for layer in snappedEdgeLayers where !layer.isHidden {
-            layer.isHidden = true
-        }
-    }
-
-    private func updateAnchorPreviewLayers(using activeSnapResult: EdgeSnapResult?, accentColor: CGColor) {
-        let point = confirmedSnapResult == nil ? resolveAnchorPreviewPoint(using: activeSnapResult) : nil
-        lastRenderedAnchorPreview = point
-
-        guard let point else {
-            hideAnchorPreviewLayers()
-            return
-        }
-
-        anchorHLineLayer.backgroundColor = accentColor
-        anchorVLineLayer.backgroundColor = accentColor
-        anchorDotLayer.backgroundColor = accentColor
-
-        anchorHLineLayer.frame = CGRect(x: point.x - 8, y: point.y - 0.5, width: 16, height: 1)
-        anchorVLineLayer.frame = CGRect(x: point.x - 0.5, y: point.y - 8, width: 1, height: 16)
-        anchorDotLayer.frame = CGRect(x: point.x - 4, y: point.y - 4, width: 8, height: 8)
-
-        anchorHLineLayer.isHidden = false
-        anchorVLineLayer.isHidden = false
-        anchorDotLayer.isHidden = false
-    }
-
-    private func hideAnchorPreviewLayers() {
-        lastRenderedAnchorPreview = nil
-        if !anchorHLineLayer.isHidden { anchorHLineLayer.isHidden = true }
-        if !anchorVLineLayer.isHidden { anchorVLineLayer.isHidden = true }
-        if !anchorDotLayer.isHidden { anchorDotLayer.isHidden = true }
-    }
-
-    private func setInstructionVisible(_ visible: Bool) {
-        if visible {
-            if instructionView == nil {
-                let view = OverlayInstructionView(
-                    title: mode.instructionTitle,
-                    caption: mode.instructionCaption(hotKeyHint: hotKeyHint)
-                )
-                addSubview(view)
-                instructionView = view
-            }
-            instructionView?.center(in: bounds)
-            instructionView?.isHidden = false
-        } else {
-            instructionView?.isHidden = true
-        }
+    var anchorPreviewPoint: CGPoint? {
+        resolveAnchorPreviewPoint(using: snapResult)
     }
 
     private var rawAreaSelectionRect: CGRect? {
-        guard isAreaSelectionActive,
-              let dragStartPoint,
-              let dragCurrentPoint else { return nil }
-
+        guard isAreaSelectionActive, let dragStartPoint, let dragCurrentPoint else { return nil }
         return CGRect(
             x: min(dragStartPoint.x, dragCurrentPoint.x),
             y: min(dragStartPoint.y, dragCurrentPoint.y),
@@ -876,38 +538,68 @@ final class SelectionOverlayCanvasView: NSView {
         ).integral
     }
 
-    var snapResult: EdgeSnapResult? {
-        if let confirmedSnapResult { return confirmedSnapResult }
-        guard let raw = rawAreaSelectionRect else { return nil }
-        guard isEdgeSnappingEnabled, let map = edgeAnalysis.map else {
-            return EdgeSnapResult(rect: raw, edges: [])
+    private var highlightedTargetRect: CGRect? {
+        guard let highlightedTarget else { return nil }
+        let clipped = highlightedTarget.highlightRect.intersection(bounds)
+        guard !clipped.isNull, !clipped.isEmpty else { return nil }
+        return clipped.integral
+    }
+
+    private func updateChrome() {
+        let activeSnapResult = usesAreaSelection ? snapResult : nil
+        let previewPoint = confirmedSnapResult == nil ? resolveAnchorPreviewPoint(using: activeSnapResult) : nil
+        chromeController.render(
+            in: bounds,
+            appearance: effectiveAppearance,
+            activeSnapResult: activeSnapResult,
+            highlightedTarget: highlightedTarget,
+            highlightedTargetRect: highlightedTargetRect,
+            isPointerInsideScreen: isPointerInsideScreen,
+            snappingHint: snappingHint(for: activeSnapResult),
+            anchorPreviewPoint: previewPoint
+        )
+        updateLoupe()
+    }
+
+    private func updateLoupe() {
+        if isPointerInsideScreen, usesAreaSelection, confirmedSnapResult == nil, let pt = pointerPoint {
+            loupeView.update(at: pt, in: bounds, frozenImage: frozenImage)
+        } else {
+            loupeView.clearSample()
         }
-        guard let start = dragStartPoint, let end = dragCurrentPoint else { return EdgeSnapResult(rect: raw, edges: []) }
-        return EdgeSnapper.snap(from: start, to: end, map: map, anchor: startingAnchor, bypass: bypassSnapping, tolerance: edgeSnappingRange)
+        chromeController.positionReadouts(avoiding: loupeView.isHidden ? nil : loupeView.frame)
+    }
+
+    private func startLiveEdgeAnalysis() {
+        guard isEdgeSnappingEnabled, frozenImage == nil, !liveAnalysisStarted, let window else { return }
+        let displayID = screen.displayID
+        guard displayID != 0 else { return }
+        let windowID = CGWindowID(window.windowNumber)
+        liveAnalysisStarted = true
+        edgeAnalysis.start(size: bounds.size, continuous: true) {
+            await ScreenCaptureBridge.captureDisplayBelowWindow(displayID, belowWindowID: windowID)
+        }
     }
 
     private func updateStartingAnchor() {
-        guard isEdgeSnappingEnabled, let point = dragStartPoint, let map = edgeAnalysis.map else { return }
+        guard translation == nil, isEdgeSnappingEnabled, let point = dragStartPoint, let map = edgeAnalysis.map else { return }
         let candidate = EdgeSnapper.anchor(at: point, in: map, tolerance: edgeSnappingRange)
-        if startingAnchor == nil { startingAnchor = candidate }
-        else {
-            // Async analysis may arrive after the press. Fill missing axes, but do
-            // not change a chosen origin when the endpoint or detected span changes.
+        if startingAnchor == nil {
+            startingAnchor = candidate
+        } else {
             if startingAnchor?.vertical == nil { startingAnchor?.vertical = candidate.vertical }
             if startingAnchor?.horizontal == nil { startingAnchor?.horizontal = candidate.horizontal }
         }
-    }
-
-    var anchorPreviewPoint: CGPoint? {
-        resolveAnchorPreviewPoint(using: snapResult)
     }
 
     private func resolveAnchorPreviewPoint(using activeSnapResult: EdgeSnapResult?) -> CGPoint? {
         guard isEdgeSnappingEnabled, !bypassSnapping, isPointerInsideScreen else { return nil }
         if let result = activeSnapResult, result.roundedRegion != nil,
            let start = dragStartPoint, let end = dragCurrentPoint {
-            return CGPoint(x: end.x >= start.x ? result.rect.minX : result.rect.maxX,
-                           y: end.y >= start.y ? result.rect.minY : result.rect.maxY)
+            return CGPoint(
+                x: end.x >= start.x ? result.rect.minX : result.rect.maxX,
+                y: end.y >= start.y ? result.rect.minY : result.rect.maxY
+            )
         }
         if let startingAnchor, startingAnchor.isSnapped { return startingAnchor.previewPoint }
         guard let point = pointerPoint, let map = edgeAnalysis.map else { return nil }
@@ -921,16 +613,7 @@ final class SelectionOverlayCanvasView: NSView {
         if edgeAnalysis.isAnalyzing { return " · 边缘识别中 · ⌥ 自由框选" }
         if edgeAnalysis.map == nil { return " · 暂无可用边缘 · 自由框选" }
         if activeSnapResult?.roundedRegion != nil { return " · 圆角贴合 · ⌥ 自由框选" }
-        return (activeSnapResult?.edges.isEmpty == false ? " · 已吸附" : " · 吸附实验") + " · ⌥ 自由框选"
-    }
-
-    private var highlightedTargetRect: CGRect? {
-        guard let highlightedTarget else { return nil }
-
-        let clippedRect = highlightedTarget.highlightRect.intersection(bounds)
-        guard !clippedRect.isNull, !clippedRect.isEmpty else { return nil }
-
-        return clippedRect.integral
+        return " · ⌥ 自由框选"
     }
 
     private func clampedPoint(for event: NSEvent) -> CGPoint {
@@ -946,13 +629,19 @@ final class SelectionOverlayCanvasView: NSView {
         let isInsideCurrentScreen = screen.frame.contains(mouseLocation)
 
         switch mode {
-        case .framed:
+        case .framed, .ocr:
             let wasInside = isPointerInsideScreen
             isPointerInsideScreen = isInsideCurrentScreen
             if isInsideCurrentScreen {
-                updateHighlightedTarget(at: localPoint(fromGlobalCocoaPoint: mouseLocation), forceRedraw: !wasInside)
+                let local = ScreenGeometry.screenLocalFlippedPoint(
+                    fromCocoaGlobalPoint: mouseLocation,
+                    in: screen.frame
+                )
+                pointerPoint = local
+                updateHighlightedTarget(at: local, forceRedraw: !wasInside)
             } else if highlightedTarget != nil || wasInside {
                 highlightedTarget = nil
+                loupeView.isHidden = true
                 updateChrome()
             }
 
@@ -966,266 +655,29 @@ final class SelectionOverlayCanvasView: NSView {
 
     private func updateHighlightedTarget(at point: CGPoint, forceRedraw: Bool = false) {
         pointerPoint = point
-        let nextTarget = captureTarget(at: point)
+        let nextTarget = targetResolver.target(at: point, in: bounds)
         let targetChanged = nextTarget != highlightedTarget
         if targetChanged {
             highlightedTarget = nextTarget
         }
 
-        if forceRedraw || targetChanged {
+        // updateChrome already positions and samples the loupe. Do it once
+        // even when the pointer also crosses a window or snapping boundary.
+        if forceRedraw || targetChanged ||
+            (isEdgeSnappingEnabled && edgeAnalysis.map != nil &&
+             resolveAnchorPreviewPoint(using: nil) != chromeController.lastRenderedAnchorPreview) {
             updateChrome()
-        } else if isEdgeSnappingEnabled, edgeAnalysis.map != nil {
-            let nextPreview = resolveAnchorPreviewPoint(using: nil)
-            if nextPreview != lastRenderedAnchorPreview {
-                updateChrome()
-            }
+        } else {
+            updateLoupe()
         }
-    }
-
-    private func dragDistance(from start: CGPoint, to end: CGPoint) -> CGFloat {
-        hypot(end.x - start.x, end.y - start.y)
     }
 
     private func confirmAreaSelection(_ rect: CGRect, edges: [SnapEdge]) {
-        guard let displaySelection = makeScreenSelection(with: rect) else {
+        guard let displaySelection = targetResolver.makeScreenSelection(with: rect) else {
             cancelHandler()
             return
         }
-
         confirmedSnapResult = EdgeSnapResult(rect: rect, edges: edges)
         captureHandler(.area(displaySelection))
-    }
-
-    private func captureTarget(at point: CGPoint) -> HighlightedCaptureTarget? {
-        if let systemSurfaceTarget = systemSurfaceCaptureTarget(at: point) {
-            return systemSurfaceTarget
-        }
-
-        let targets = resolvedWindowTargets()
-        for target in targets where target.highlightRect.contains(point) {
-            return target
-        }
-
-        return nil
-    }
-
-    private func resolvedWindowTargets() -> [HighlightedCaptureTarget] {
-        if hasFrozenWindowSnapshot {
-            if let preparedWindowTargets {
-                return preparedWindowTargets
-            }
-            // Even an empty snapshot must stay empty: never select a newly appeared live window.
-            let built = buildWindowTargets(from: frozenWindowInfo ?? [])
-            preparedWindowTargets = built
-            frozenWindowInfo = nil
-            return built
-        }
-
-        let now = CACurrentMediaTime()
-        if let preparedWindowTargets, (now - windowInfoCacheTime) < windowInfoCacheInterval {
-            return preparedWindowTargets
-        }
-
-        let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
-        let list = (CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]]) ?? []
-        let built = buildWindowTargets(from: list)
-        preparedWindowTargets = built
-        windowInfoCacheTime = now
-        return built
-    }
-
-    private func buildWindowTargets(from windowInfoList: [[String: Any]]) -> [HighlightedCaptureTarget] {
-        var targets: [HighlightedCaptureTarget] = []
-        targets.reserveCapacity(min(windowInfoList.count, 32))
-
-        for windowInfo in windowInfoList {
-            guard let selection = WindowCaptureSelection(windowInfo: windowInfo, excludingProcessID: currentProcessID)?
-                .clipped(to: displayBounds) else {
-                continue
-            }
-
-            let localRect = localRect(fromGlobalScreenRect: selection.bounds)
-            targets.append(HighlightedCaptureTarget(
-                highlightRect: localRect.integral,
-                contentSize: selection.bounds.size,
-                displayName: selection.displayName,
-                captureRequest: .window(selection)
-            ))
-        }
-
-        return targets
-    }
-
-    private func makeScreenSelection(with rect: CGRect) -> ScreenSelection? {
-        guard screen.displayID != 0 else {
-            return nil
-        }
-
-        return ScreenSelection(
-            displayID: screen.displayID,
-            rect: rect,
-            scaleFactor: screen.backingScaleFactor
-        )
-    }
-
-    private func makeFullScreenSelection() -> ScreenSelection? {
-        makeScreenSelection(with: CGRect(origin: .zero, size: screen.frame.size))
-    }
-
-    private func systemSurfaceCaptureTarget(at point: CGPoint) -> HighlightedCaptureTarget? {
-        if let menuBarRect = menuBarHighlightRect,
-           menuBarRect.contains(point),
-           let selection = makeScreenSelection(with: menuBarRect) {
-            return HighlightedCaptureTarget(
-                highlightRect: menuBarRect.integral,
-                contentSize: menuBarRect.size,
-                displayName: "菜单栏",
-                captureRequest: .area(selection)
-            )
-        }
-
-        if let dockRect = dockHighlightRect,
-           dockRect.contains(point),
-           let selection = makeScreenSelection(with: dockRect) {
-            return HighlightedCaptureTarget(
-                highlightRect: dockRect.integral,
-                contentSize: dockRect.size,
-                displayName: Self.resolveDockDisplayName(),
-                captureRequest: .area(selection)
-            )
-        }
-
-        return nil
-    }
-
-    private var menuBarHighlightRect: CGRect? {
-        let topInset = screen.frame.maxY - screen.visibleFrame.maxY
-        guard topInset > 0 else { return nil }
-
-        return CGRect(
-            x: 0,
-            y: 0,
-            width: bounds.width,
-            height: topInset
-        ).integral
-    }
-
-    private var dockHighlightRect: CGRect? {
-        let frame = screen.frame
-        let visibleFrame = screen.visibleFrame
-
-        let leftInset = visibleFrame.minX - frame.minX
-        let rightInset = frame.maxX - visibleFrame.maxX
-        let bottomInset = visibleFrame.minY - frame.minY
-        let topInset = frame.maxY - visibleFrame.maxY
-
-        if bottomInset >= leftInset, bottomInset >= rightInset, bottomInset > 0 {
-            return CGRect(
-                x: 0,
-                y: bounds.height - bottomInset,
-                width: bounds.width,
-                height: bottomInset
-            ).integral
-        }
-
-        if leftInset >= rightInset, leftInset > 0 {
-            return CGRect(
-                x: 0,
-                y: topInset,
-                width: leftInset,
-                height: bounds.height - topInset
-            ).integral
-        }
-
-        if rightInset > 0 {
-            return CGRect(
-                x: bounds.width - rightInset,
-                y: topInset,
-                width: rightInset,
-                height: bounds.height - topInset
-            ).integral
-        }
-
-        return nil
-    }
-
-    private static func resolveDockDisplayName() -> String {
-        if let cachedDockDisplayName {
-            return cachedDockDisplayName
-        }
-
-        let options: CGWindowListOption = [.optionOnScreenOnly]
-        guard let windowInfoList = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else {
-            return "Dock"
-        }
-
-        for windowInfo in windowInfoList {
-            let ownerName = (windowInfo[kCGWindowOwnerName as String] as? String) ?? ""
-            let windowName = (windowInfo[kCGWindowName as String] as? String) ?? ""
-            if windowName == "Dock", !ownerName.isEmpty {
-                cachedDockDisplayName = ownerName
-                return ownerName
-            }
-        }
-
-        cachedDockDisplayName = "Dock"
-        return "Dock"
-    }
-
-    private func localPoint(fromGlobalCocoaPoint point: CGPoint) -> CGPoint {
-        CGPoint(
-            x: point.x - screen.frame.minX,
-            y: screen.frame.maxY - point.y
-        )
-    }
-
-    private func localRect(fromGlobalScreenRect rect: CGRect) -> CGRect {
-        let cocoaRect = CGRect(
-            x: rect.minX,
-            y: desktopTopEdge - rect.maxY,
-            width: rect.width,
-            height: rect.height
-        )
-
-        return CGRect(
-            x: cocoaRect.minX - screen.frame.minX,
-            y: screen.frame.maxY - cocoaRect.maxY,
-            width: cocoaRect.width,
-            height: cocoaRect.height
-        )
-    }
-}
-
-private extension WindowCaptureSelection {
-    init?(windowInfo: [String: Any], excludingProcessID processID: pid_t) {
-        guard let windowID = (windowInfo[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
-              let boundsDictionary = windowInfo[kCGWindowBounds as String] as? NSDictionary,
-              let bounds = CGRect(dictionaryRepresentation: boundsDictionary) else {
-            return nil
-        }
-
-        let ownerPID = (windowInfo[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value ?? 0
-        let layer = (windowInfo[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0
-        let alpha = (windowInfo[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1
-        let sharingState = (windowInfo[kCGWindowSharingState as String] as? NSNumber)?.intValue ?? 1
-        let ownerName = (windowInfo[kCGWindowOwnerName as String] as? String) ?? "Unknown App"
-        let isOnScreen = (windowInfo[kCGWindowIsOnscreen as String] as? NSNumber)?.boolValue ?? true
-
-        guard ownerPID != processID,
-              layer == 0,
-              alpha > 0.01,
-              sharingState != 0,
-              isOnScreen,
-              bounds.width >= 60,
-              bounds.height >= 60 else {
-            return nil
-        }
-
-        self.init(
-            windowID: windowID,
-            bounds: bounds,
-            ownerName: ownerName,
-            windowName: windowInfo[kCGWindowName as String] as? String
-        )
     }
 }

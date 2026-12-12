@@ -31,7 +31,7 @@ final class HighlightRenderingTests: XCTestCase {
         }.frame(width: 100, height: 100))
         renderer.scale = 1
         let preview = try XCTUnwrap(renderer.nsImage)
-        let exported = ScreenshotEditorRenderer.render(image: image, annotations: strokes.map { .highlight($0) })
+        let exported = try ScreenshotEditorRenderer.render(image: image, annotations: strokes.map { .highlight($0) })
         let dark = try color(exported, at: CGPoint(x: 50, y: 50))
         XCTAssertLessThan(dark.redComponent, 0.02)
         XCTAssertLessThan(dark.greenComponent, 0.02)
@@ -71,7 +71,7 @@ final class HighlightRenderingTests: XCTestCase {
         context.fill(CGRect(x: 0, y: 0, width: 200, height: 200))
         let base = NSImage(cgImage: try XCTUnwrap(context.makeImage()), size: CGSize(width: 100, height: 100))
         let stroke = HighlightAnnotation(points: [CGPoint(x: 10, y: 50), CGPoint(x: 90, y: 50)], color: .yellow, opacity: 0.5, brushSize: 16)
-        let result = ScreenshotEditorRenderer.render(image: base, annotations: [.highlight(stroke)])
+        let result = try ScreenshotEditorRenderer.render(image: base, annotations: [.highlight(stroke)])
         let output = try XCTUnwrap(result.cgImageRepresentation)
         XCTAssertEqual(output.width, 200)
         XCTAssertEqual(output.height, 200)

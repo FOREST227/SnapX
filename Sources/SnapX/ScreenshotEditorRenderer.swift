@@ -2,42 +2,56 @@ import AppKit
 import CoreGraphics
 @preconcurrency import CoreImage
 @preconcurrency import CoreImage.CIFilterBuiltins
-import ImageIO
-import UniformTypeIdentifiers
 
 enum ScreenshotEditorRenderer {
     private static let ciContext = CIContext()
 
-    static func render(image: NSImage, annotations: [ScreenshotEditorAnnotation]) -> NSImage {
+    enum RenderError: Error { case invalidCanvas, imageUnavailable, maskUnavailable }
+
+    static func render(image: NSImage, annotations: [ScreenshotEditorAnnotation],
+                       pixelate: (CGImage) -> CGImage? = makePixelatedCGImage) throws -> NSImage {
         guard !annotations.isEmpty else { return image }
         let size = image.size
-        guard size.width > 0, size.height > 0 else { return image }
-        let source = image.cgImageRepresentation
-        let scale = max(1, source.map { CGFloat($0.width) / size.width } ?? 1)
-        let width = Int(ceil(size.width * scale)), height = Int(ceil(size.height * scale))
+        guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else { throw RenderError.invalidCanvas }
+        guard let source = image.cgImageRepresentation else { throw RenderError.imageUnavailable }
+        let width = source.width, height = source.height
         // Standard images use nonlinear sRGB compositing to match the preview.
         // Preserve wide-gamut source profiles so unmarked P3 content is not clipped.
-        guard let standardSpace = CGColorSpace(name: CGColorSpace.sRGB) else { return image }
+        guard let standardSpace = CGColorSpace(name: CGColorSpace.sRGB) else { throw RenderError.imageUnavailable }
         let colorSpace: CGColorSpace
-        if let sourceSpace = source?.colorSpace, sourceSpace.model == .rgb, sourceSpace.isWideGamutRGB {
+        if let sourceSpace = source.colorSpace, sourceSpace.model == .rgb, sourceSpace.isWideGamutRGB {
             colorSpace = sourceSpace
-        } else { colorSpace = standardSpace }
-        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
-                  bytesPerRow: width * 4, space: colorSpace,
-                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue) else { return image }
+        } else {
+            colorSpace = standardSpace
+        }
+        guard let context = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        ) else {
+            throw RenderError.imageUnavailable
+        }
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
         defer { NSGraphicsContext.restoreGraphicsState() }
-        context.scaleBy(x: scale, y: scale)
+        context.scaleBy(x: CGFloat(width) / size.width, y: CGFloat(height) / size.height)
         context.interpolationQuality = .high
         image.draw(in: CGRect(origin: .zero, size: size), from: .zero, operation: .copy, fraction: 1)
-        if annotations.contains(where: { if case .mosaic = $0 { return true }; return false }),
-           let source, let pixelated = makePixelatedCGImage(for: source) {
-            drawMosaics(annotations, pixelatedImage: pixelated, in: context, size: size)
+        let masks = annotations.compactMap { annotation -> MosaicAnnotation? in
+            if case let .mosaic(stroke) = annotation { return stroke }
+            return nil
+        }
+        if !masks.isEmpty {
+            let pixelated = masks.contains { !$0.solid } ? pixelate(source) : nil
+            try drawMosaics(masks, pixelatedImage: pixelated, in: context, size: size)
         }
         drawHighlights(annotations, in: context, size: size)
         drawVectors(annotations, in: context, size: size)
-        guard let output = context.makeImage() else { return image }
+        guard let output = context.makeImage() else { throw RenderError.imageUnavailable }
         return NSImage(cgImage: output, size: size)
     }
 
@@ -46,7 +60,6 @@ enum ScreenshotEditorRenderer {
               let pixelatedCGImage = makePixelatedCGImage(for: cgImage) else {
             return nil
         }
-
         return NSImage(cgImage: pixelatedCGImage, size: image.size)
     }
 
@@ -63,56 +76,39 @@ enum ScreenshotEditorRenderer {
         return ciContext.createCGImage(outputImage, from: outputImage.extent)
     }
 
+    private static func topLeftToAppKitTransform(canvasHeight: CGFloat) -> CGAffineTransform {
+        CGAffineTransform(translationX: 0, y: canvasHeight).scaledBy(x: 1, y: -1)
+    }
+
     private static func drawMosaics(
-        _ annotations: [ScreenshotEditorAnnotation],
-        pixelatedImage: CGImage,
+        _ masks: [MosaicAnnotation],
+        pixelatedImage: CGImage?,
         in context: CGContext,
         size: CGSize
-    ) {
-        for annotation in annotations {
-            guard case let .mosaic(mosaic) = annotation else { continue }
-
-            if mosaic.points.count == 1, let point = mosaic.points.first {
-                let convertedPoint = appKitPoint(fromTopLeftPoint: point, canvasSize: size)
-                let rect = CGRect(
-                    x: convertedPoint.x - (mosaic.brushSize / 2),
-                    y: convertedPoint.y - (mosaic.brushSize / 2),
-                    width: mosaic.brushSize,
-                    height: mosaic.brushSize
-                )
-                context.saveGState()
-                context.addEllipse(in: rect)
-                context.clip()
-                context.draw(pixelatedImage, in: CGRect(origin: .zero, size: size))
-                context.restoreGState()
-                continue
-            }
-
-            let path = CGMutablePath()
-            if let first = mosaic.points.first {
-                path.move(to: appKitPoint(fromTopLeftPoint: first, canvasSize: size))
-                for point in mosaic.points.dropFirst() {
-                    path.addLine(to: appKitPoint(fromTopLeftPoint: point, canvasSize: size))
-                }
-            }
-
-            let strokedPath = path.copy(
-                strokingWithWidth: mosaic.brushSize,
-                lineCap: .round,
-                lineJoin: .round,
-                miterLimit: 1
-            )
+    ) throws {
+        var transform = topLeftToAppKitTransform(canvasHeight: size.height)
+        // Solid strokes take precedence, even when later pixelation strokes overlap.
+        for mosaic in masks.filter({ !$0.solid }) + masks.filter({ $0.solid }) {
+            guard mosaic.solid || pixelatedImage != nil,
+                  mosaic.points.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { throw RenderError.maskUnavailable }
+            let outline = AnnotationGeometry.strokedOutline(points: mosaic.points, width: mosaic.brushSize)
+            guard !outline.isEmpty, let flippedPath = outline.copy(using: &transform) else { throw RenderError.maskUnavailable }
 
             context.saveGState()
-            context.addPath(strokedPath)
-            context.clip()
-            context.draw(pixelatedImage, in: CGRect(origin: .zero, size: size))
+            context.addPath(flippedPath)
+            if mosaic.solid {
+                context.setFillColor(CGColor(gray: 0, alpha: 1))
+                context.fillPath()
+            } else if let pixelatedImage {
+                context.clip()
+                context.draw(pixelatedImage, in: CGRect(origin: .zero, size: size))
+            }
             context.restoreGState()
         }
     }
 
     private static func drawHighlights(_ annotations: [ScreenshotEditorAnnotation], in context: CGContext, size: CGSize) {
-        var transform = CGAffineTransform(translationX: 0, y: size.height).scaledBy(x: 1, y: -1)
+        var transform = topLeftToAppKitTransform(canvasHeight: size.height)
         for annotation in annotations {
             guard case let .highlight(stroke) = annotation else { continue }
             let outline = HighlighterGeometry.outline(points: stroke.points, width: stroke.brushSize)
@@ -131,27 +127,27 @@ enum ScreenshotEditorRenderer {
         in context: CGContext,
         size: CGSize
     ) {
+        var transform = topLeftToAppKitTransform(canvasHeight: size.height)
         for annotation in annotations {
             switch annotation {
             case let .rectangle(rectangle):
-                let path = CGPath(
-                    roundedRect: appKitRect(fromTopLeftRect: rectangle.rect, canvasSize: size),
-                    cornerWidth: 6,
-                    cornerHeight: 6,
-                    transform: nil
-                )
+                let appKitRect = ScreenGeometry.appKitRect(fromTopLeftRect: rectangle.rect, canvasHeight: size.height)
+                let path = AnnotationGeometry.roundedRectPath(rect: appKitRect)
                 context.setStrokeColor(rectangle.color.nsColor.cgColor)
                 context.setLineWidth(rectangle.lineWidth)
                 context.addPath(path)
                 context.strokePath()
 
-            case .highlight:
-                break // Highlighter ink is composited beneath the vector annotations.
+            case .highlight, .mosaic:
+                break
 
             case let .arrow(arrow):
-                var transform = CGAffineTransform(translationX: 0, y: size.height).scaledBy(x: 1, y: -1)
-                let path = CurvedArrowGeometry.path(start: arrow.start, end: arrow.end,
-                    control: arrow.controlPoint, lineWidth: arrow.lineWidth)
+                let path = CurvedArrowGeometry.path(
+                    start: arrow.start,
+                    end: arrow.end,
+                    control: arrow.controlPoint,
+                    lineWidth: arrow.lineWidth
+                )
                 context.setStrokeColor(arrow.color.nsColor.cgColor)
                 context.setLineWidth(arrow.lineWidth)
                 context.setLineCap(.round)
@@ -160,92 +156,77 @@ enum ScreenshotEditorRenderer {
                 context.strokePath()
 
             case let .line(line):
-                let start = appKitPoint(fromTopLeftPoint: line.start, canvasSize: size)
-                let end = appKitPoint(fromTopLeftPoint: line.end, canvasSize: size)
+                let path = AnnotationGeometry.linePath(start: line.start, end: line.end)
                 context.setStrokeColor(line.color.nsColor.cgColor)
                 context.setLineWidth(line.lineWidth)
                 context.setLineCap(.round)
                 context.setLineJoin(.round)
-                context.beginPath()
-                context.move(to: start)
-                context.addLine(to: end)
+                if let converted = path.copy(using: &transform) { context.addPath(converted) }
                 context.strokePath()
 
             case let .pen(pen):
+                let path = AnnotationGeometry.polylinePath(points: pen.points)
                 context.setStrokeColor(pen.color.nsColor.cgColor)
                 context.setLineWidth(pen.lineWidth)
                 context.setLineCap(.round)
                 context.setLineJoin(.round)
-                context.beginPath()
-                if let first = pen.points.first {
-                    context.move(to: appKitPoint(fromTopLeftPoint: first, canvasSize: size))
-                    for point in pen.points.dropFirst() {
-                        context.addLine(to: appKitPoint(fromTopLeftPoint: point, canvasSize: size))
-                    }
-                }
+                if let converted = path.copy(using: &transform) { context.addPath(converted) }
                 context.strokePath()
 
             case let .text(text):
-                let paragraph = NSMutableParagraphStyle()
-                paragraph.lineBreakMode = .byWordWrapping
-
-                var fontTraits: NSFontDescriptor.SymbolicTraits = []
-                if text.isBold {
-                    fontTraits.insert(.bold)
-                }
-                if text.isItalic {
-                    fontTraits.insert(.italic)
-                }
-
-                let baseFont = NSFont.systemFont(ofSize: text.fontSize, weight: text.isBold ? .bold : .regular)
-                var font = baseFont
-
-                if text.isItalic {
-                    let descriptor = baseFont.fontDescriptor.withSymbolicTraits(fontTraits)
-                    font = NSFont(descriptor: descriptor, size: text.fontSize) ?? baseFont
-                }
-
-                var attributes: [NSAttributedString.Key: Any] = [
-                    .font: font,
-                    .foregroundColor: text.color.nsColor,
-                    .paragraphStyle: paragraph,
-                ]
-
-                if text.isUnderline {
-                    attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue
-                    attributes[.underlineColor] = text.color.nsColor
-                }
-
-                let attributedText = NSAttributedString(string: text.text, attributes: attributes)
+                let attributedText = NSAttributedString(
+                    string: text.text,
+                    attributes: TextAnnotationLayout.attributes(for: text)
+                )
                 let textHeight = max(size.height - text.origin.y - 8, text.fontSize + 12)
                 let textRect = CGRect(
                     x: text.origin.x,
                     y: size.height - text.origin.y - textHeight,
-                    width: max(20, min(text.maxWidth ?? (size.width - text.origin.x - 8), size.width - text.origin.x - 8)),
+                    width: TextAnnotationLayout.resolvedMaxWidth(for: text, canvasWidth: size.width),
                     height: textHeight
                 )
                 attributedText.draw(in: textRect)
 
-            case .mosaic:
-                break
+            case let .stepCounter(step):
+                let appKitCenter = CGPoint(x: step.center.x, y: size.height - step.center.y)
+                let circleRect = CGRect(
+                    x: appKitCenter.x - step.radius,
+                    y: appKitCenter.y - step.radius,
+                    width: step.radius * 2,
+                    height: step.radius * 2
+                )
+                context.saveGState()
+                context.setFillColor(step.color.nsColor.cgColor)
+                context.fillEllipse(in: circleRect)
+                let ringColor: NSColor = (step.color == .white || step.color == .yellow)
+                    ? NSColor.black.withAlphaComponent(0.65)
+                    : NSColor.white.withAlphaComponent(0.92)
+                context.setStrokeColor(ringColor.cgColor)
+                context.setLineWidth(2)
+                context.strokeEllipse(in: circleRect.insetBy(dx: -1, dy: -1))
+                context.restoreGState()
+
+                let labelColor: NSColor = (step.color == .white || step.color == .yellow) ? .black : .white
+                let fontSize = step.number >= 10 ? step.radius * 0.96 : step.radius * 1.12
+                let font = NSFont.monospacedDigitSystemFont(ofSize: fontSize, weight: .bold)
+                let paragraph = NSMutableParagraphStyle()
+                paragraph.alignment = .center
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: font,
+                    .foregroundColor: labelColor,
+                    .paragraphStyle: paragraph
+                ]
+                let label = NSAttributedString(string: "\(step.number)", attributes: attrs)
+                let measured = label.size()
+                let labelRect = CGRect(
+                    x: appKitCenter.x - step.radius,
+                    y: appKitCenter.y - measured.height / 2,
+                    width: step.radius * 2,
+                    height: measured.height
+                )
+                label.draw(in: labelRect)
             }
         }
-    }
-
-    private static func appKitPoint(fromTopLeftPoint point: CGPoint, canvasSize: CGSize) -> CGPoint {
-        CGPoint(
-            x: point.x,
-            y: canvasSize.height - point.y
-        )
-    }
-
-    private static func appKitRect(fromTopLeftRect rect: CGRect, canvasSize: CGSize) -> CGRect {
-        CGRect(
-            x: rect.origin.x,
-            y: canvasSize.height - rect.maxY,
-            width: rect.width,
-            height: rect.height
-        )
     }
 }
 
@@ -256,7 +237,8 @@ extension NSImage {
             return cgImage
         }
 
-        guard let tiffRepresentation,
+        guard !representations.isEmpty,
+              let tiffRepresentation,
               let bitmap = NSBitmapImageRep(data: tiffRepresentation) else {
             return nil
         }
@@ -265,17 +247,12 @@ extension NSImage {
     }
 
     var pngRepresentation: Data? {
-        if let cgImage = cgImageRepresentation {
-            let data = NSMutableData()
-            if let destination = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) {
-                CGImageDestinationAddImage(destination, cgImage, nil)
-                if CGImageDestinationFinalize(destination) {
-                    return data as Data
-                }
-            }
+        if let cgImage = cgImageRepresentation, let data = cgImage.pngData() {
+            return data
         }
 
-        guard let tiffRepresentation,
+        guard !representations.isEmpty,
+              let tiffRepresentation,
               let bitmap = NSBitmapImageRep(data: tiffRepresentation) else {
             return nil
         }

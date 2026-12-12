@@ -1,3 +1,4 @@
+import SnapXCore
 import AppKit
 import Carbon.HIToolbox
 import SwiftUI
@@ -7,29 +8,32 @@ import Vision
 final class ScreenshotEditorWindowController: NSWindowController, NSWindowDelegate {
     private let viewModel: ScreenshotEditorViewModel
     private let onPin: (NSImage) -> Void
-    private let onCopy: (NSImage) -> Void
+    private let onPinInPlace: ((NSImage, CGRect) -> Void)?
+    private let onCopy: (NSImage) -> Bool
+    private let onSave: ((NSImage) -> Void)?
     private let onClose: () -> Void
     private let textPasteboard: NSPasteboard
     private let layout: ScreenshotEditorLayout
     private var keyMonitor: Any?
     private var extractionTask: Task<Void, Never>?
 
-    // Measured fitting width of the fixed-size toolbar (constant across tools).
-    private static let toolbarContentWidth: CGFloat = 619
-
     init(
         image: NSImage,
         sourceRect: CGRect?,
         cropInfo: ScreenshotEditorCropInfo? = nil,
         existingWindow: NSWindow? = nil,
-        textPasteboard: NSPasteboard = .general,
+        textPasteboard: NSPasteboard = AppResources.clipboard,
         onPin: @escaping (NSImage) -> Void,
-        onCopy: @escaping (NSImage) -> Void,
+        onPinInPlace: ((NSImage, CGRect) -> Void)? = nil,
+        onCopy: @escaping (NSImage) -> Bool,
+        onSave: ((NSImage) -> Void)? = nil,
         onClose: @escaping () -> Void
     ) {
         viewModel = ScreenshotEditorViewModel(image: image, cropInfo: cropInfo)
         self.onPin = onPin
+        self.onPinInPlace = onPinInPlace
         self.onCopy = onCopy
+        self.onSave = onSave
         self.onClose = onClose
         self.textPasteboard = textPasteboard
         layout = Self.makeLayout(for: image.size, sourceRect: sourceRect)
@@ -85,27 +89,17 @@ final class ScreenshotEditorWindowController: NSWindowController, NSWindowDelega
         window.ignoresMouseEvents = false
         window.setFrame(layout.screenFrame, display: false)
 
-        // Apply theme
         ThemeManager.shared.applyTheme(to: window)
 
         let rootView = ScreenshotEditorRootView(
             viewModel: viewModel,
             layout: layout,
-            onClose: { [weak self] in
-                self?.close()
-            },
-            onDone: { [weak self] in
-                self?.completeEditing()
-            },
-            onPin: { [weak self] in
-                self?.pinImage()
-            },
-            onSave: { [weak self] in
-                self?.saveImageToDownloads()
-            },
-            onExtractText: { [weak self] in
-                self?.extractTextFromImage()
-            }
+            allowsOnboardingHint: true,
+            onClose: { [weak self] in self?.close() },
+            onDone: { [weak self] in self?.completeEditing() },
+            onPin: { [weak self] in self?.pinImage() },
+            onSave: { [weak self] in self?.saveImageToDownloads() },
+            onExtractText: { [weak self] in self?.extractTextFromImage() }
         )
         .preferredColorScheme(ThemeManager.shared.currentTheme.colorScheme)
 
@@ -132,7 +126,7 @@ final class ScreenshotEditorWindowController: NSWindowController, NSWindowDelega
 
             if event.keyCode == UInt16(kVK_Escape) {
                 if self.viewModel.isColorPalettePresented {
-                    self.viewModel.colorPaletteDismissRequest = true
+                    self.viewModel.isColorPalettePresented = false
                 } else {
                     self.close()
                 }
@@ -146,8 +140,8 @@ final class ScreenshotEditorWindowController: NSWindowController, NSWindowDelega
 
             let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
             let isUndo = flags == [.command] && event.keyCode == UInt16(kVK_ANSI_Z)
-            let isRedo = (flags == [.command] && event.keyCode == UInt16(kVK_ANSI_Y)) ||
-                (flags == [.command, .shift] && event.keyCode == UInt16(kVK_ANSI_Z))
+            let isRedo = (flags == [.command] && event.keyCode == UInt16(kVK_ANSI_Y))
+                || (flags == [.command, .shift] && event.keyCode == UInt16(kVK_ANSI_Z))
             if isUndo || isRedo {
                 if isUndo {
                     self.viewModel.undoLastAnnotation()
@@ -157,7 +151,11 @@ final class ScreenshotEditorWindowController: NSWindowController, NSWindowDelega
                 return nil
             }
 
-            // Tool switching shortcuts (1-7)
+            if flags.isEmpty, event.keyCode == UInt16(kVK_ANSI_P) {
+                self.pinImage()
+                return nil
+            }
+
             if let character = event.charactersIgnoringModifiers,
                let tool = ScreenshotEditorTool.allCases.first(where: { $0.shortcutKey == character }) {
                 self.viewModel.activeTool = tool
@@ -168,23 +166,65 @@ final class ScreenshotEditorWindowController: NSWindowController, NSWindowDelega
         }
     }
 
+    private func checkedOutput() -> NSImage? {
+        do { return try viewModel.renderedImage() }
+        catch {
+            viewModel.showToast("标注合成失败，未输出图片。请重试。", kind: .warning)
+            return nil
+        }
+    }
+
     private func completeEditing() {
-        let image = viewModel.renderedImage()
-        onCopy(image)
+        guard let image = checkedOutput() else { return }
+        guard onCopy(image) else {
+            viewModel.showToast("复制失败，请重试", kind: .warning)
+            return
+        }
         close()
     }
 
     private func pinImage() {
-        let image = viewModel.renderedImage()
-        onCopy(image)
-        onPin(image)
-        close()
+        guard let image = checkedOutput() else { return }
+        guard onCopy(image) else {
+            viewModel.showToast("复制失败，请重试", kind: .warning)
+            return
+        }
+        let localRect = viewModel.editorCropRect == .zero ? layout.imageRect : viewModel.editorCropRect
+        let cocoaGlobalImageRect = ScreenGeometry.cocoaGlobalRect(
+            fromScreenLocalFlippedRect: localRect,
+            in: layout.screenFrame
+        )
+        if let onPinInPlace {
+            // Order the pin window front at exact 1:1 bitmap coordinates BEFORE fading out editor backdrop (zero dip!)
+            onPinInPlace(image, cocoaGlobalImageRect)
+            fadeOutAndClose()
+        } else {
+            onPin(image)
+            close()
+        }
+    }
+
+    private func fadeOutAndClose() {
+        guard let window, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            close()
+            return
+        }
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.12
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            window.animator().alphaValue = 0
+        }, completionHandler: { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.close()
+            }
+        })
     }
 
     private func saveImageToDownloads() {
         do {
-            let image = viewModel.renderedImage()
+            guard let image = checkedOutput() else { return }
             let url = try ScreenshotEditorFileIO.saveImageToDownloads(image)
+            onSave?(image)
             viewModel.showToast("已保存到 \(url.lastPathComponent)")
         } catch {
             NSSound.beep()
@@ -195,7 +235,7 @@ final class ScreenshotEditorWindowController: NSWindowController, NSWindowDelega
     func extractTextFromImage() {
         guard !viewModel.isExtractingText else { return }
 
-        let image = viewModel.renderedImage()
+        guard let image = checkedOutput() else { return }
         guard let cgImage = image.cgImageRepresentation else {
             NSSound.beep()
             viewModel.showToast("无法提取文字", kind: .warning)
@@ -204,23 +244,14 @@ final class ScreenshotEditorWindowController: NSWindowController, NSWindowDelega
 
         extractionTask?.cancel()
         let id = viewModel.beginTextExtraction()
+        let job = OutputCoordinator.shared.begin(textPasteboard)
+        let revision = viewModel.revision
 
         extractionTask = Task.detached(priority: .userInitiated) { [weak self] in
-            let request = VNRecognizeTextRequest()
-            request.recognitionLevel = .accurate
-            request.usesLanguageCorrection = true
-            request.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US"]
-
             do {
-                let handler = VNImageRequestHandler(cgImage: cgImage)
-                try handler.perform([request])
-                let text = (request.results ?? [])
-                    .compactMap { $0.topCandidates(1).first?.string }
-                    .joined(separator: "\n")
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-
+                let result = try VisionOCRService.recognize(cgImage: cgImage)
                 guard !Task.isCancelled else { return }
-                try await self?.finishTextExtraction(text: text, id: id)
+                try await self?.finishTextExtraction(result: result, id: id, job: job, revision: revision)
             } catch {
                 guard !Task.isCancelled else { return }
                 await MainActor.run { [weak self] in
@@ -234,40 +265,52 @@ final class ScreenshotEditorWindowController: NSWindowController, NSWindowDelega
         }
     }
 
-    private func finishTextExtraction(text: String, id: UUID) async throws {
+    private func finishTextExtraction(result: VisionOCRResult, id: UUID, job: CopyIntent.Job, revision: UInt64) async throws {
         guard viewModel.ocrScan?.id == id else { return }
-        guard try await viewModel.finishTextExtractionScan(id: id,
-            reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion) else { return }
+        guard try await viewModel.finishTextExtractionScan(
+            id: id,
+            reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        ) else { return }
         extractionTask = nil
-        guard !text.isEmpty else {
+        guard !result.isEmpty else {
             NSSound.beep()
-            viewModel.showToast("未识别到文字", kind: .warning)
+            viewModel.showToast("未识别到文字或二维码", kind: .warning)
             return
         }
-        ScreenshotEditorFileIO.copyTextToPasteboard(text, to: textPasteboard)
-        viewModel.showToast("文字已复制到剪贴板")
-        RecognizedTextPresenter.present(text: text, parentWindow: window)
+        guard viewModel.revision == revision else { return }
+        let verdict = OutputCoordinator.shared.finish(job, on: textPasteboard)
+        guard verdict != .discard else { return }
+        guard verdict == .mayWrite, PasteboardHelper.copyText(result.primaryClipboardText, to: textPasteboard) else {
+            viewModel.showToast("剪贴板未改动，请手动复制")
+            RecognizedTextPresenter.present(result: result, parentWindow: window)
+            return
+        }
+        viewModel.showToast(result.barcodes.isEmpty ? "文字已复制到剪贴板" : "已识别文字与二维码")
+        RecognizedTextPresenter.present(result: result, parentWindow: window)
     }
 
     private static func makeLayout(for imageSize: CGSize, sourceRect: CGRect?) -> ScreenshotEditorLayout {
-        let targetScreen = NSScreen.screens.first { screen in
-            guard let sourceRect else { return false }
-            return screen.frame.intersects(sourceRect)
-        } ?? NSScreen.main ?? NSScreen.screens.first ?? NSScreen.screens[0]
-
-        let screenFrame = targetScreen.frame
-        let visibleFrame = targetScreen.visibleFrame
+        let screens = NSScreen.screens
+        let preferred = sourceRect.flatMap { rect in
+            ImageGeometry.preferredDisplay(for: rect, among: screens.map { ($0.displayID, $0.frame) })
+        }
+        let targetScreen = screens.first { $0.displayID == preferred } ?? NSScreen.main ?? screens.first
+        // The last display can disappear during a handoff. Avoid indexing
+        // an empty list while AppKit is rebuilding its screen configuration.
+        let fallback = CGRect(origin: .zero, size: CGSize(width: max(800, imageSize.width),
+                                                         height: max(600, imageSize.height)))
+        let screenFrame = targetScreen?.frame ?? fallback
+        let visibleFrame = targetScreen?.visibleFrame ?? screenFrame
         let outerMargin: CGFloat = 8
-        let toolbarWidth: CGFloat = min(Self.toolbarContentWidth, visibleFrame.width - 24)
-        let toolbarHeight: CGFloat = 56
+        let toolbarWidth: CGFloat = min(ScreenshotEditorToolbarMetrics.contentWidth, visibleFrame.width - 24)
+        let toolbarHeight: CGFloat = ScreenshotEditorToolbarMetrics.height
         let toolbarSpacing: CGFloat = 14
 
         let imageGlobalRect: CGRect
         let displayScale: CGFloat
 
-        if let sourceRect {
-            let clampedSourceRect = sourceRect.intersection(screenFrame)
-            imageGlobalRect = (clampedSourceRect.isNull || clampedSourceRect.isEmpty ? sourceRect : clampedSourceRect).integral
+        if let sourceRect, let fitted = ImageGeometry.fit(imageSize, in: sourceRect.intersection(screenFrame)) {
+            imageGlobalRect = fitted
             displayScale = imageGlobalRect.width / max(imageSize.width, 1)
         } else {
             let maxImageWidth = max(screenFrame.width - 32, 200)
@@ -277,12 +320,11 @@ final class ScreenshotEditorWindowController: NSWindowController, NSWindowDelega
             let scale = min(1, widthScale, heightScale)
 
             let displayImageSize = CGSize(
-                width: max(imageSize.width * scale, 80),
-                height: max(imageSize.height * scale, 60)
+                width: imageSize.width * scale,
+                height: imageSize.height * scale
             )
 
             imageGlobalRect = resolvedImageGlobalRect(
-                sourceRect: nil,
                 displayImageSize: displayImageSize,
                 screenFrame: screenFrame,
                 margin: outerMargin
@@ -302,30 +344,21 @@ final class ScreenshotEditorWindowController: NSWindowController, NSWindowDelega
         return ScreenshotEditorLayout(
             screenFrame: screenFrame,
             screenSize: screenFrame.size,
-            imageRect: localRect(fromGlobalRect: imageGlobalRect, in: screenFrame),
-            toolbarRect: localRect(fromGlobalRect: toolbarGlobalRect, in: screenFrame),
+            imageRect: ScreenGeometry.screenLocalFlippedRect(fromCocoaGlobalRect: imageGlobalRect, in: screenFrame),
+            toolbarRect: ScreenGeometry.screenLocalFlippedRect(fromCocoaGlobalRect: toolbarGlobalRect, in: screenFrame),
             displayScale: max(displayScale, 0.01)
         )
     }
 
     private static func resolvedImageGlobalRect(
-        sourceRect: CGRect?,
         displayImageSize: CGSize,
         screenFrame: CGRect,
         margin: CGFloat
     ) -> CGRect {
-        let origin: CGPoint
-        if let sourceRect {
-            origin = CGPoint(
-                x: sourceRect.minX,
-                y: sourceRect.maxY - displayImageSize.height
-            )
-        } else {
-            origin = CGPoint(
-                x: screenFrame.midX - (displayImageSize.width / 2),
-                y: screenFrame.midY - (displayImageSize.height / 2)
-            )
-        }
+        let origin = CGPoint(
+            x: screenFrame.midX - (displayImageSize.width / 2),
+            y: screenFrame.midY - (displayImageSize.height / 2)
+        )
 
         return CGRect(
             x: clampedAxis(origin.x, minBound: screenFrame.minX + margin, maxBound: screenFrame.maxX - displayImageSize.width - margin),
@@ -350,11 +383,21 @@ final class ScreenshotEditorWindowController: NSWindowController, NSWindowDelega
         )
 
         let belowY = imageRect.minY - toolbarHeight - spacing
-        if belowY >= visibleFrame.minY + margin {
+        let outerSubReserve = ScreenshotEditorToolbarMetrics.maxOuterSubBubbleHeight
+        // Prefer below selection when full outer-track sub-capsule fits without clipping behind Dock
+        if belowY - outerSubReserve >= visibleFrame.minY + margin {
             return CGRect(x: x, y: belowY, width: toolbarWidth, height: toolbarHeight).integral
         }
 
         let aboveY = imageRect.maxY + spacing
+        if aboveY + toolbarHeight + outerSubReserve <= visibleFrame.maxY - margin {
+            return CGRect(x: x, y: aboveY, width: toolbarWidth, height: toolbarHeight).integral
+        }
+
+        if belowY >= visibleFrame.minY + margin {
+            return CGRect(x: x, y: belowY, width: toolbarWidth, height: toolbarHeight).integral
+        }
+
         if aboveY + toolbarHeight <= visibleFrame.maxY - margin {
             return CGRect(x: x, y: aboveY, width: toolbarWidth, height: toolbarHeight).integral
         }
@@ -365,15 +408,6 @@ final class ScreenshotEditorWindowController: NSWindowController, NSWindowDelega
             maxBound: visibleFrame.maxY - toolbarHeight - margin
         )
         return CGRect(x: x, y: fallbackY, width: toolbarWidth, height: toolbarHeight).integral
-    }
-
-    private static func localRect(fromGlobalRect rect: CGRect, in screenFrame: CGRect) -> CGRect {
-        CGRect(
-            x: rect.minX - screenFrame.minX,
-            y: screenFrame.maxY - rect.maxY,
-            width: rect.width,
-            height: rect.height
-        )
     }
 
     private static func clampedAxis(_ value: CGFloat, minBound: CGFloat, maxBound: CGFloat) -> CGFloat {
@@ -398,4 +432,3 @@ struct ScreenshotEditorLayout {
     let toolbarRect: CGRect
     let displayScale: CGFloat
 }
-

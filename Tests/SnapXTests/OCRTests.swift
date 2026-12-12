@@ -55,14 +55,17 @@ final class OCRTests: XCTestCase {
                 text.setSelectedRange(NSRange(location: 0, length: 0))
                 scroll.contentView.scroll(to: .zero)
                 scroll.reflectScrolledClipView(scroll.contentView)
-                let directory = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-                    .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Build/OCRResultPreviews")
+                let directory = ProcessInfo.processInfo.environment["SNAPX_PREVIEW_OUTPUT_DIR"]
+                    .map { URL(fileURLWithPath: $0, isDirectory: true).appendingPathComponent("OCRResultPreviews") }
+                    ?? FileManager.default.temporaryDirectory.appendingPathComponent("SnapXTests/OCRResultPreviews", isDirectory: true)
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                if let bitmap = root.bitmapImageRepForCachingDisplay(in: root.bounds) {
-                    root.cacheDisplay(in: root.bounds, to: bitmap)
-                    try bitmap.representation(using: .png, properties: [:])?.write(to:
-                        directory.appendingPathComponent("\(appearance.rawValue)-\(Int(width)).png"))
-                }
+                // Capture the text viewport, not the composited glass root.
+                let visible = text.visibleRect.intersection(text.bounds)
+                XCTAssertFalse(visible.isEmpty)
+                let bitmap = try XCTUnwrap(text.bitmapImageRepForCachingDisplay(in: visible))
+                text.cacheDisplay(in: visible, to: bitmap)
+                try SnapshotEvidence.write(bitmap, to: directory.appendingPathComponent(
+                    "\(appearance.rawValue)-\(Int(width)).png"))
             }
         }
     }
@@ -85,7 +88,7 @@ final class OCRTests: XCTestCase {
             .font: NSFont.systemFont(ofSize: 36), .foregroundColor: NSColor.black])
         image.unlockFocus()
         let controller = ScreenshotEditorWindowController(image: image, sourceRect: nil, textPasteboard: clipboard,
-            onPin: { _ in }, onCopy: { _ in }, onClose: {})
+            onPin: { _ in }, onCopy: { _ in true }, onClose: {})
         defer { controller.close() }
         controller.extractTextFromImage()
         for _ in 0..<100 {

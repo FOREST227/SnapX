@@ -5,7 +5,7 @@ TASK_TEMP=$(mktemp -d)
 trap 'rm -rf "$TASK_TEMP"' EXIT
 mkdir -p "$TASK_TEMP/project/Scripts" "$TASK_TEMP/project/Packaging" "$TASK_TEMP/tools" "$TASK_TEMP/shared-bin"
 cp "$PROJECT_ROOT/Scripts/build_app.sh" "$TASK_TEMP/project/Scripts/"
-printf '<plist><dict/></plist>\n' > "$TASK_TEMP/project/Packaging/SnapX-Info.plist"
+printf '<plist version="1.0"><dict><key>LSMinimumSystemVersion</key><string>26.0</string></dict></plist>\n' > "$TASK_TEMP/project/Packaging/SnapX-Info.plist"
 cat > "$TASK_TEMP/tools/swift" <<'STUB'
 #!/bin/bash
 set -eu
@@ -14,7 +14,11 @@ if [[ " $* " == *' --show-bin-path '* ]]; then
   exit 0
 fi
 while [[ $# -gt 0 ]]; do
-  if [[ "$1" == --arch ]]; then printf '%s\n' "$2" > "$FAKE_BUILD_BIN/SnapX"; exit 0; fi
+  if [[ "$1" == --triple ]]; then
+    [[ "$2" == *-apple-macosx26.0 ]] || exit 2
+    printf '%s\n' "${2%%-*}" > "$FAKE_BUILD_BIN/SnapX"
+    exit 0
+  fi
   shift
 done
 exit 1

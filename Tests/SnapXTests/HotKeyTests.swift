@@ -86,7 +86,9 @@ final class HotKeyTests: XCTestCase {
     @MainActor
     func testRegistrationConflictDoesNotSaveOrChangeShortcut() throws {
         _ = NSApplication.shared
-        let defaults = UserDefaults.standard
+        let suite = "SnapX.Tests." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
         let key = CaptureShortcutAction.framed.userDefaultsKey
         let saved = defaults.object(forKey: key)
         defer {
@@ -97,7 +99,7 @@ final class HotKeyTests: XCTestCase {
                                          modifiers: [.control, .option, .shift]) {}
         guard case .registered = blocker.register() else { return XCTFail("Cannot reserve test shortcut") }
         defer { blocker.unregister() }
-        let state = AppState()
+        let state = AppState(defaults: defaults)
         state.setHotKeyRecordingActive(true)
         defer { state.tearDown() }
         let original = state.framedHotKeyConfiguration
@@ -113,7 +115,9 @@ final class HotKeyTests: XCTestCase {
     @MainActor
     func testRecordingOptionSSavesAndRestoresGlobalRegistration() throws {
         _ = NSApplication.shared
-        let defaults = UserDefaults.standard
+        let suite = "SnapX.Tests." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
         let actions = CaptureShortcutAction.allCases
         let saved = actions.map { defaults.object(forKey: $0.userDefaultsKey) }
         defer {
@@ -122,11 +126,11 @@ final class HotKeyTests: XCTestCase {
                 else { defaults.removeObject(forKey: action.userDefaultsKey) }
             }
         }
-        for (action, keyCode) in zip(actions, [kVK_F15, kVK_F18, kVK_F19]) {
+        for (action, keyCode) in zip(actions, [kVK_F15, kVK_F18, kVK_F19, kVK_F13, kVK_F14]) {
             let configuration = HotKeyConfiguration(keyCode: UInt32(keyCode), modifiers: [.control, .option, .shift])
             defaults.set(try JSONEncoder().encode(configuration), forKey: action.userDefaultsKey)
         }
-        let state = AppState()
+        let state = AppState(defaults: defaults)
         defer { state.tearDown() }
         state.setHotKeyRecordingActive(false)
         let recorder = ShortcutRecorder()

@@ -10,14 +10,16 @@ final class EdgeSnapAnalysis {
     private var generation = UUID()
     var onUpdate: (() -> Void)?
 
-    func start(size: CGSize, continuous: Bool, image: @escaping @Sendable () -> CGImage?) {
+    func start(size: CGSize, continuous: Bool, image: @escaping @Sendable () async -> CGImage?) {
         stop()
         isAnalyzing = true
         let token = generation
         task = Task.detached(priority: .userInitiated) { [weak self] in
             repeat {
                 guard !Task.isCancelled else { return }
-                let map = image().map { SnapEdgeDetector.detect($0, logicalSize: size) }
+                let frame = await image()
+                guard !Task.isCancelled else { return }
+                let map = frame.map { SnapEdgeDetector.detect($0, logicalSize: size) }
                 guard !Task.isCancelled else { return }
                 await self?.accept(map, generation: token)
                 guard continuous else { return }

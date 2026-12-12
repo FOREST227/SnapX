@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import SwiftUI
 import XCTest
 @testable import SnapX
@@ -47,7 +48,7 @@ final class TextInputPerformanceTests: XCTestCase {
         XCTAssertEqual(counter.fullAttributeEdits, 0, "Unchanged styles must not invalidate layout for every character")
         let finish = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
             timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "\r",
-            charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+            charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: UInt16(kVK_Return)))
         input.keyDown(with: finish)
         XCTAssertEqual(revision, "revision-19")
     }

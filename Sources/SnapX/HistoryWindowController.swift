@@ -1,9 +1,35 @@
 import AppKit
+import Carbon.HIToolbox
 import SwiftUI
 
 @MainActor
 final class HistoryBrowserModel: ObservableObject {
     @Published var selection = HistorySelection()
+    @Published var searchQuery = ""
+
+    func filteredItems(from allItems: [HistoryItem]) -> [HistoryItem] {
+        let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmed.isEmpty else { return allItems }
+        let pixels = Self.normalizedSize(trimmed)
+        return allItems.filter { item in
+            let dateStr = item.date.formatted(date: .abbreviated, time: .standard).lowercased()
+            let sizeStr: String
+            if let px = item.pixelSize {
+                sizeStr = "\(Int(px.width))x\(Int(px.height))"
+            } else {
+                sizeStr = "\(Int(item.pointSize.width))x\(Int(item.pointSize.height))"
+            }
+            return dateStr.contains(trimmed) || (!pixels.isEmpty && Self.normalizedSize(sizeStr).contains(pixels))
+        }
+    }
+
+    static func normalizedSize(_ text: String) -> String {
+        text.lowercased().replacingOccurrences(of: "×", with: "x")
+            .replacingOccurrences(of: ",", with: "")
+            .replacingOccurrences(of: "px", with: "")
+            .filter { !$0.isWhitespace }
+    }
+
     func reconcile(_ items: [HistoryItem]) { selection.reconcile(items.map(\.id)) }
     func select(_ item: HistoryItem, items: [HistoryItem]) {
         let modifiers = NSApp.currentEvent?.modifierFlags ?? []
@@ -15,34 +41,62 @@ final class HistoryBrowserModel: ObservableObject {
 @MainActor
 final class HistoryWindowController: NSWindowController {
     private static var shared: HistoryWindowController?
+    private weak var historyOwner: AppState?
     private let model = HistoryBrowserModel()
     private var largeWindow: NSWindow?
     private static let minimumContentSize = NSSize(width: 600, height: 400)
 
     init(appState: AppState) {
-        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 960, height: 640),
-                              styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
+        let window = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 960, height: 640),
+            styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
         super.init(window: window)
+        historyOwner = appState
         window.title = "截图历史"
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.titlebarSeparatorStyle = .none
+        window.isOpaque = false
+        window.backgroundColor = .clear
         window.isReleasedWhenClosed = false
-        let host = NSHostingView(rootView: HistoryView(model: model, appState: appState,
-            onExpand: { [weak self] in self?.showLargePreview(appState: appState) })
-            .frame(minWidth: Self.minimumContentSize.width, minHeight: Self.minimumContentSize.height))
+        let host = NSHostingView(
+            rootView: HistoryView(
+                model: model,
+                appState: appState,
+                history: appState.history,
+                onExpand: { [weak self] in self?.showLargePreview(appState: appState) }
+            )
+            .ignoresSafeArea(.container, edges: .top)
+            .frame(minWidth: Self.minimumContentSize.width, minHeight: Self.minimumContentSize.height)
+        )
         host.sizingOptions = [.minSize]
-        window.contentView = host
+        host.wantsLayer = true
+        host.layer?.backgroundColor = .clear
+        window.contentView = AppPanelStyle.makeWindowGlassRootView(wrapping: host)
         window.contentMinSize = Self.minimumContentSize
         window.setContentSize(NSSize(width: 960, height: 640))
         window.center()
         ThemeManager.shared.applyTheme(to: window)
     }
+
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     static func present(appState: AppState) {
-        if shared == nil { shared = HistoryWindowController(appState: appState) }
-        shared?.model.reconcile(ScreenshotHistory.shared.items)
+        if shared?.historyOwner !== appState {
+            shared?.largeWindow?.close()
+            shared?.close()
+            shared = HistoryWindowController(appState: appState)
+        }
+        shared?.model.reconcile(appState.history.items)
         if let window = shared?.window, let size = window.contentView?.bounds.size {
-            window.setContentSize(NSSize(width: max(size.width, minimumContentSize.width), height: max(size.height, minimumContentSize.height)))
+            window.setContentSize(NSSize(
+                width: max(size.width, minimumContentSize.width),
+                height: max(size.height, minimumContentSize.height)
+            ))
         }
         shared?.showWindow(nil)
         shared?.window?.makeKeyAndOrderFront(nil)
@@ -54,17 +108,37 @@ final class HistoryWindowController: NSWindowController {
         if largeWindow == nil {
             let screen = window?.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1200, height: 800)
             let size = CGSize(width: min(1100, screen.width - 40), height: min(760, screen.height - 60))
-            let panel = NSWindow(contentRect: CGRect(origin: .zero, size: size),
-                                 styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
+            let panel = NSWindow(
+                contentRect: CGRect(origin: .zero, size: size),
+                styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView],
+                backing: .buffered,
+                defer: false
+            )
             panel.title = "截图预览"
+            panel.titleVisibility = .hidden
+            panel.titlebarAppearsTransparent = true
+            panel.titlebarSeparatorStyle = .none
+            panel.isOpaque = false
+            panel.backgroundColor = .clear
             panel.isReleasedWhenClosed = false
-            let host = NSHostingView(rootView: HistoryDetailView(model: model, appState: appState,
-                expanded: true, onExpand: { [weak self] in
-                    self?.largeWindow?.close()
-                    self?.window?.makeKeyAndOrderFront(nil)
-                }).frame(minWidth: 560, minHeight: 360))
+            let host = NSHostingView(
+                rootView: HistoryDetailView(
+                    model: model,
+                    appState: appState,
+                    history: appState.history,
+                    expanded: true,
+                    onExpand: { [weak self] in
+                        self?.largeWindow?.close()
+                        self?.window?.makeKeyAndOrderFront(nil)
+                    }
+                )
+                .ignoresSafeArea(.container, edges: .top)
+                .frame(minWidth: 560, minHeight: 360)
+            )
             host.sizingOptions = [.minSize]
-            panel.contentView = host
+            host.wantsLayer = true
+            host.layer?.backgroundColor = .clear
+            panel.contentView = AppPanelStyle.makeWindowGlassRootView(wrapping: host)
             panel.setContentSize(size)
             panel.center()
             ThemeManager.shared.applyTheme(to: panel)
@@ -75,188 +149,462 @@ final class HistoryWindowController: NSWindowController {
 }
 
 struct HistoryView: View {
+    @State private var confirmsClear = false
+    private var countLabel: String {
+        if model.searchQuery.isEmpty { return "\(history.items.count) 张" }
+        return "\(visibleItems.count) / \(history.items.count)"
+    }
     @ObservedObject var model: HistoryBrowserModel
     let appState: AppState
+    @ObservedObject var history: ScreenshotHistory
     let onExpand: () -> Void
-    @ObservedObject private var history = ScreenshotHistory.shared
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var visibleItems: [HistoryItem] {
+        model.filteredItems(from: history.items)
+    }
 
     var body: some View {
         HStack(spacing: 0) {
+            // Left Optical Glass Filmstrip Sidebar (Matches fusion_03)
             VStack(alignment: .leading, spacing: 0) {
-                HStack {
-                    Text("历史记录").font(.headline)
-                    Spacer()
-                    Text("\(history.items.count)").foregroundStyle(.secondary).monospacedDigit()
-                    Menu {
-                        Button("清空历史", role: .destructive) { history.clear(); model.reconcile(history.items) }
+                if history.cleaning {
+                    ProgressView("正在清理历史…")
+                } else if let error = history.diskError {
+                    Text(error).foregroundStyle(.red)
+                    if history.needsCleanup {
+                        Button("重试清理") { history.retryCleanup() }
+                    }
+                }
+                // Top Header Bar inline with window traffic lights
+                ZStack {
+                    SettingsWindowDragArea()
+                        .accessibilityHidden(true)
+
+                    HStack(spacing: 6) {
+                        Spacer().frame(width: 68)
+                        Spacer()
+                        Text(countLabel)
+                            .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                            .monospacedDigit()
+                            .foregroundStyle(Color.primary.opacity(0.85))
+
+                        Menu {
+                            Button("清空全部历史", role: .destructive) {
+                                confirmsClear = true
+                            }
                             .disabled(history.items.isEmpty)
-                    } label: { Image(systemName: "ellipsis") }.menuStyle(.borderlessButton).fixedSize()
-                }.padding(14)
-                Divider()
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
+                                .font(.system(size: 13))
+                                .foregroundStyle(.secondary)
+                        }
+                        .accessibilityLabel("历史记录操作")
+                        .menuStyle(.borderlessButton)
+                        .fixedSize()
+                    }
+                    .padding(.horizontal, 12)
+                }
+                .frame(height: 46)
+
+                // Search by time or pixel dimensions
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    TextField("搜索时间或尺寸", text: $model.searchQuery)
+                        .onExitCommand { model.searchQuery = "" }
+                        .accessibilityLabel("搜索截图时间或尺寸")
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 11.5))
+                    if !model.searchQuery.isEmpty {
+                        Button {
+                            model.searchQuery = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("清空搜索")
+                    }
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 6)
+                .background(AppPanelStyle.controlFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(AppPanelStyle.controlBorder, lineWidth: 0.9)
+                )
+                .padding(.horizontal, 12)
+                .padding(.bottom, 10)
+
+                Rectangle()
+                    .fill(AppPanelStyle.cardSurfaceBorder)
+                    .frame(height: 1)
+
                 ScrollViewReader { reader in
                     ScrollView {
-                        LazyVStack(spacing: 8) {
-                            ForEach(history.items) { item in
-                                Button { model.select(item, items: history.items) } label: {
+                        LazyVStack(spacing: 9) {
+                            ForEach(visibleItems) { item in
+                                let isFocused = (model.selection.focusedID == item.id)
+                                let isSelected = model.selection.selectedIDs.contains(item.id)
+                                Button {
+                                    model.select(item, items: visibleItems)
+                                } label: {
                                     VStack(alignment: .leading, spacing: 6) {
-                                        Image(nsImage: item.thumbnail).resizable().aspectRatio(contentMode: .fit)
-                                            .frame(maxWidth: .infinity).frame(height: 94)
-                                            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 5))
+                                        Image(nsImage: item.thumbnail)
+                                            .resizable()
+                                            .aspectRatio(contentMode: .fit)
+                                            .frame(maxWidth: .infinity)
+                                            .frame(height: 86)
+                                            .background(
+                                                Color.black.opacity(colorScheme == .dark ? 0.28 : 0.06),
+                                                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                            )
+                                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+
                                         HStack {
-                                            Text(item.date, style: .time).font(.system(size: 11)).foregroundStyle(.secondary)
+                                            Text(item.date, style: .time)
+                                                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                                                .foregroundStyle(isFocused ? Color.primary : AppPanelStyle.descriptionText)
                                             Spacer()
-                                            if model.selection.selectedIDs.contains(item.id) {
-                                                Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.accentColor)
+                                            if let px = item.pixelSize {
+                                                Text("\(Int(px.width), format: .number.grouping(.never))×\(Int(px.height), format: .number.grouping(.never))")
+                                                    .font(.system(size: 10, design: .monospaced))
+                                                    .foregroundStyle(AppPanelStyle.descriptionText.opacity(0.85))
                                             }
                                         }
                                     }
                                     .padding(8)
-                                    .background(model.selection.selectedIDs.contains(item.id) ? Color.accentColor.opacity(0.10) : Color.clear,
-                                                in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        .strokeBorder(model.selection.focusedID == item.id ? Color.accentColor.opacity(0.85) : Color.clear, lineWidth: 1.5))
+                                    .liquidGlassCard(cornerRadius: 11)
+                                    .overlay {
+                                        if isFocused || isSelected {
+                                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                                .strokeBorder(
+                                                    AppPanelStyle.opticalHighlightText,
+                                                    lineWidth: isFocused ? 1.6 : 1.1
+                                                )
+                                        }
+                                    }
+                                    .overlay(alignment: .topTrailing) {
+                                        if isSelected && model.selection.selectedIDs.count > 1 {
+                                            Image(systemName: "checkmark.circle.fill")
+                                                .symbolRenderingMode(.palette)
+                                                .foregroundStyle(.white, AppPanelStyle.opticalPrimarySolid)
+                                                .padding(6)
+                                                .allowsHitTesting(false)
+                                        }
+                                    }
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityLabel("截图 \(item.date.formatted())")
+                                .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+                                .accessibilityValue(isFocused ? "正在预览" : "")
                                 .id(item.id)
                             }
-                        }.padding(10)
+                        }
+                        .padding(11)
                     }
-                    .onChange(of: model.selection.focusedID) { id in
+                    .onChange(of: model.selection.focusedID) { _, id in
                         if let id { reader.scrollTo(id) }
                     }
                 }
-                Divider()
-                Text("⌘ 多选 · Shift 连选 · ↑↓ 切图")
-                    .font(.system(size: 10)).foregroundStyle(.secondary).padding(10)
+
+                Rectangle()
+                    .fill(AppPanelStyle.cardSurfaceBorder)
+                    .frame(height: 1)
+
+                Text("⌘ 多选   ⇧ 连选   空格预览")
+                    .font(.system(size: 10))
+                    .foregroundStyle(AppPanelStyle.descriptionText)
+                    .padding(10)
             }
-            .frame(width: 190)
-            .background(Color(nsColor: .controlBackgroundColor))
-            Divider()
-            HistoryDetailView(model: model, appState: appState, expanded: false, onExpand: onExpand)
+            .frame(width: 212)
+            .background(Color.white.opacity(colorScheme == .dark ? 0.03 : 0.22))
+
+            Rectangle()
+                .fill(AppPanelStyle.cardSurfaceBorder)
+                .frame(width: 1)
+
+            HistoryDetailView(model: model, appState: appState, history: history, expanded: false, onExpand: onExpand)
         }
-        .onAppear { model.reconcile(history.items) }
-        .onChange(of: history.items.map(\.id)) { _ in model.reconcile(history.items) }
+        .ignoresSafeArea(.container, edges: .top)
+        .alert("清空全部截图历史？", isPresented: $confirmsClear) {
+            Button("取消", role: .cancel) {}
+            Button("清空全部", role: .destructive) {
+                history.clear()
+                model.reconcile(history.items)
+            }
+        } message: {
+            Text("将移除全部历史记录和已保存的历史文件，包括当前搜索结果以外的截图。此操作无法撤销。")
+        }
+        .onAppear { model.reconcile(visibleItems) }
+        .onChange(of: history.items.map(\.id)) { model.reconcile(visibleItems) }
+        .onChange(of: model.searchQuery) { model.reconcile(visibleItems) }
     }
 }
 
 struct HistoryDetailView: View {
     @ObservedObject var model: HistoryBrowserModel
     let appState: AppState
+    @ObservedObject var history: ScreenshotHistory
     let expanded: Bool
     let onExpand: () -> Void
-    @ObservedObject private var history = ScreenshotHistory.shared
     @StateObject private var zoom = HistoryZoomState()
-    @State private var notice: String?
-    private var item: HistoryItem? { history.items.first { $0.id == model.selection.focusedID } }
-    private var selected: [HistoryItem] { history.items.filter { model.selection.selectedIDs.contains($0.id) } }
+    @State private var notice: OpticalFeedback?
+    @State private var pendingDelete = Set<UUID>()
+    @State private var confirmsDelete = false
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var visibleItems: [HistoryItem] { model.filteredItems(from: history.items) }
+    private var item: HistoryItem? { visibleItems.first { $0.id == model.selection.focusedID } }
+    private var selected: [HistoryItem] { visibleItems.filter { model.selection.selectedIDs.contains($0.id) } }
     private var isBatch: Bool { !expanded && !selected.isEmpty && (selected.count > 1 || selected.first?.id != item?.id) }
 
     var body: some View {
         VStack(spacing: 0) {
             if let item {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text(isBatch ? "已选择 \(selected.count) 张截图" : item.date.formatted(date: .abbreviated, time: .standard))
-                            .font(.system(size: 12, weight: .medium)).lineLimit(1)
-                        Spacer(minLength: 4)
-                        Text(pixelDescription(item)).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                // Top Glass Header Bar inline with left sidebar header (Matches fusion_03)
+                ZStack {
+                    SettingsWindowDragArea()
+                        .accessibilityHidden(true)
+
+                    ViewThatFits(in: .horizontal) {
+                        detailBar(item, compact: false)
+                        detailBar(item, compact: true)
                     }
-                    HStack(spacing: 10) {
-                        Button { copy() } label: { Label(isBatch ? "复制所选" : "复制", systemImage: "doc.on.doc") }
-                        Button { for value in targets { appState.pinImage(value.image) }; notice = "已钉住" } label: { Label("钉住", systemImage: "pin") }
-                        Button { save(item) } label: { Label("保存", systemImage: "square.and.arrow.down") }.disabled(isBatch)
-                        Spacer(minLength: 0)
-                        Button(role: .destructive) { delete() } label: { Image(systemName: "trash") }
-                            .help(isBatch ? "删除所选" : "删除当前截图")
-                            .accessibilityLabel(isBatch ? "删除所选" : "删除当前截图")
-                        Divider().frame(height: 14)
-                        Button(action: onExpand) { Image(systemName: expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right") }
-                            .help(expanded ? "返回历史（Esc）" : "大图预览（空格）")
-                    }.buttonStyle(.borderless).font(.system(size: 12))
-                }.padding(12)
-                Divider()
-                HistoryImageViewer(item: item, zoom: zoom)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .accessibilityLabel("截图预览，滚轮或捏合缩放，拖动平移，双击切换适配与原始像素")
-                Divider()
-                HStack(spacing: 10) {
-                    Button { zoom.zoom(1 / 1.25) } label: { Image(systemName: "minus.magnifyingglass") }.help("缩小")
-                    Text("\(zoom.percent)%").monospacedDigit().frame(minWidth: 42)
-                    Button { zoom.zoom(1.25) } label: { Image(systemName: "plus.magnifyingglass") }.help("放大")
-                    Button("适配") { zoom.fit() }
-                    Button("100%") { zoom.actualSize() }
-                    Spacer(minLength: 0)
-                    Button { model.move(-1, items: history.items) } label: { Image(systemName: "chevron.left") }
-                        .disabled(history.items.first?.id == item.id).help("上一张")
-                    Button { model.move(1, items: history.items) } label: { Image(systemName: "chevron.right") }
-                        .disabled(history.items.last?.id == item.id).help("下一张")
-                }.buttonStyle(.borderless).font(.system(size: 12)).padding(12)
+                    .padding(.horizontal, 12)
+                }
+                .frame(height: 46)
+
+                Rectangle()
+                    .fill(AppPanelStyle.cardSurfaceBorder)
+                    .frame(height: 1)
+
+                ZStack(alignment: .bottom) {
+                    HistoryImageViewer(item: item, zoom: zoom)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .accessibilityLabel("截图预览，滚轮或捏合缩放，拖动平移，双击切换适配与原始像素")
+
+                    // Floating Optical Glass Zoom Capsule (Matches fusion_03)
+                    HStack(spacing: 11) {
+                        Button { zoom.zoom(1 / 1.25) } label: { Image(systemName: "minus.magnifyingglass") }
+                            .help("缩小").accessibilityLabel("缩小")
+                        Text("\(zoom.percent)%")
+                            .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                            .monospacedDigit()
+                            .frame(minWidth: 44)
+                        Button { zoom.zoom(1.25) } label: { Image(systemName: "plus.magnifyingglass") }
+                            .help("放大").accessibilityLabel("放大")
+
+                        Rectangle()
+                            .fill(Color.primary.opacity(0.16))
+                            .frame(width: 1, height: 12)
+
+                        Button {
+                            zoom.fit()
+                        } label: {
+                            Text("适合窗口")
+                                .foregroundStyle(AppPanelStyle.opticalHighlightText)
+                        }
+                        Button("100%") { zoom.actualSize() }
+                    }
+                    .buttonStyle(.borderless)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 7.5)
+                    .opticalGlassSurface(cornerRadius: 999)
+                    .padding(.bottom, 16)
+                }
             } else {
-                VStack(spacing: 12) {
-                    Image(systemName: "photo.on.rectangle.angled").font(.system(size: 40))
-                    Text("暂无截图历史")
-                    Text("截图后可在这里浏览、复制和钉住图片").font(.system(size: 12))
-                    if expanded {
-                        Button("返回历史", action: onExpand)
-                    } else {
-                        Button("框选截图", action: appState.startFramedCapture)
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.regular)
+                ZStack(alignment: .top) {
+                    SettingsWindowDragArea()
+                        .frame(height: 44)
+                        .accessibilityHidden(true)
+
+                    VStack(spacing: 12) {
+                        Image(systemName: "photo.on.rectangle.angled")
+                            .font(.system(size: 38))
+                        Text(model.searchQuery.isEmpty ? "暂无截图历史" : "未找到匹配的截图")
+                            .font(.system(size: 14, weight: .semibold))
+                        Text(model.searchQuery.isEmpty ? "复制或保存截图后，可以在这里再次编辑。" : "试试时间或尺寸，例如 1440×900。")
+                            .panelDescription(size: 12)
+                        if !model.searchQuery.isEmpty {
+                            Button("清空搜索") { model.searchQuery = "" }
+                                .buttonStyle(PanelNeutralButtonStyle())
+                        } else if expanded {
+                            Button("返回历史", action: onExpand)
+                        } else {
+                            Button(action: appState.startFramedCapture) {
+                                Label("框选截图", systemImage: "viewfinder")
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 7)
+                                    .background(AppPanelStyle.opticalPrimarySolid, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
-                }.foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
             }
+
+        }
+        .overlay(alignment: .top) {
             if let notice {
-                HStack {
-                    Text(notice).font(.system(size: 11)).lineLimit(2)
-                    Spacer()
-                    Button { self.notice = nil } label: { Image(systemName: "xmark") }.buttonStyle(.plain)
-                }.padding(8).background(Color.accentColor.opacity(0.08))
+                HStack(spacing: 8) {
+                    Image(systemName: notice.symbol).foregroundStyle(notice.tint)
+                    Text(notice.message)
+                        .font(.system(size: 12, weight: .medium))
+                        .lineLimit(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button { self.notice = nil } label: {
+                        Image(systemName: "xmark").frame(width: 24, height: 24)
+                    }.buttonStyle(.plain).accessibilityLabel("关闭提示")
+                }
+                .padding(.leading, 12).padding(.trailing, 4).padding(.vertical, 5)
+                .opticalGlassSurface(cornerRadius: 12)
+                .padding(.horizontal, 16)
+                .padding(.top, 54)
+                .task(id: notice) {
+                    if case .success = notice {
+                        do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                        if self.notice == notice { self.notice = nil }
+                    }
+                }
             }
         }
-        .background(Color(nsColor: .windowBackgroundColor))
+        .alert("删除 \(pendingDelete.count) 张截图？", isPresented: $confirmsDelete) {
+            Button("取消", role: .cancel) { pendingDelete.removeAll() }
+            Button("删除", role: .destructive) {
+                let ids = pendingDelete
+                history.removeAll { ids.contains($0.id) }
+                pendingDelete.removeAll()
+                model.reconcile(visibleItems)
+            }
+        } message: {
+            Text("将从截图历史中移除，无法撤销。已另存的文件不受影响。")
+        }
+        .background {
+            if expanded {
+                AppPanelStyle.glassBackground
+            }
+        }
         .background(HistoryKeyboardHandler { code, modifiers in
+            guard !confirmsDelete else { return false }
             guard modifiers.intersection([.command, .option, .control]).isEmpty else {
-                if modifiers.contains(.command), code == 8 { copy(); return true }
+                if modifiers.contains(.command), code == UInt16(kVK_ANSI_C) { copy(); return true }
                 return false
             }
-            switch code {
-            case 123, 126: model.move(-1, items: history.items)
-            case 124, 125: model.move(1, items: history.items)
-            case 49: onExpand()
-            case 53: if expanded { onExpand() } else { return false }
+            switch Int(code) {
+            case kVK_LeftArrow, kVK_UpArrow: model.move(-1, items: visibleItems)
+            case kVK_RightArrow, kVK_DownArrow: model.move(1, items: visibleItems)
+            case kVK_Space: guard item != nil else { return false }; onExpand()
+            case kVK_Escape: if expanded { onExpand() } else { return false }
             default: return false
             }
             return true
         }.frame(width: 0, height: 0))
-        .onChange(of: history.items.map(\.id)) { _ in model.reconcile(history.items) }
-        .onChange(of: model.selection.focusedID) { _ in notice = nil }
+        .onChange(of: history.items.map(\.id)) { model.reconcile(visibleItems) }
+        .onChange(of: model.selection.focusedID) { notice = nil }
     }
+
+    private func detailBar(_ item: HistoryItem, compact: Bool) -> some View {
+        HStack(spacing: 6) {
+            if expanded { Color.clear.frame(width: 64, height: 1).allowsHitTesting(false) }
+            let size = pixelDescription(item)
+            let date = item.date.formatted(date: .abbreviated, time: .shortened)
+            Text(isBatch ? "已选 \(selected.count) 张" : (compact ? size : "\(date) · \(size)"))
+                .font(.system(size: 12, weight: .medium))
+                .monospacedDigit()
+                .lineLimit(1)
+                .foregroundStyle(AppPanelStyle.secondaryText)
+                .help("\(date) · \(size)")
+                .layoutPriority(-1)
+            Spacer(minLength: 0)
+            historyAction(isBatch ? "复制所选" : "复制", "doc.on.doc", compact, role: .primary, action: copy)
+            historyAction("钉住", "pin", compact) {
+                let batch = targets
+                var pinned = 0
+                for target in batch {
+                    guard let original = target.original else { continue }
+                    appState.pinImage(original)
+                    pinned += 1
+                }
+                notice = Self.pinFeedback(requested: batch.count, pinned: pinned)
+            }
+            if !isBatch {
+                historyAction("标注", "square.and.pencil", compact) {
+                    guard let original = item.original else { notice = .failure("原图不可用"); return }
+                    appState.reannotateImage(original)
+                }
+                historyAction("提字", "text.viewfinder", compact) {
+                    guard let original = item.original else { notice = .failure("原图不可用"); return }
+                    appState.extractTextFromImage(original)
+                }
+                historyAction("保存", "arrow.down.to.line", compact) { save(item) }
+            }
+            Divider().frame(height: 16)
+            historyAction("删除", "trash", true, role: .destructive) {
+                pendingDelete = Set(targets.map(\.id))
+                confirmsDelete = !pendingDelete.isEmpty
+            }
+            historyAction(expanded ? "返回历史（Esc）" : "大图预览（空格）",
+                          expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                          true, action: onExpand)
+        }
+    }
+
+    private func historyAction(_ title: String, _ symbol: String, _ compact: Bool,
+                               role: OpticalActionStyle.Role = .neutral, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: symbol).frame(width: 14)
+                if !compact { Text(title) }
+            }
+        }
+        .buttonStyle(OpticalActionStyle(role, inset: compact ? 7 : 9))
+        .fixedSize()
+        .accessibilityLabel(title)
+        .help(title)
+    }
+
+    static func pinFeedback(requested: Int, pinned: Int) -> OpticalFeedback {
+        guard pinned > 0 else { return .failure("原图不可用，未钉住截图") }
+        if pinned < requested {
+            return .warning("已钉住 \(pinned) 张，另有 \(requested - pinned) 张原图不可用")
+        }
+        return .success("已钉住 \(pinned) 张截图")
+    }
+
     private var targets: [HistoryItem] { isBatch ? selected : item.map { [$0] } ?? [] }
+
     private func copy() {
         guard !targets.isEmpty else { return }
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.writeObjects(targets.map(\.image))
-        notice = isBatch ? "已复制 \(targets.count) 张截图" : "已复制"
+        let originals = targets.compactMap(\.original)
+        guard originals.count == targets.count, PasteboardHelper.copyImages(originals) else { notice = .failure("复制失败，请检查原图后重试"); return }
+        notice = .success(isBatch ? "已复制 \(targets.count) 张截图" : "已复制到剪贴板")
     }
-    private func delete() {
-        let ids = Set(targets.map(\.id))
-        history.removeAll { ids.contains($0.id) }
-        model.reconcile(history.items)
-    }
+
     private func save(_ item: HistoryItem) {
         do {
-            let url = try ScreenshotEditorFileIO.saveImageToDownloads(item.image)
-            notice = "已保存到下载：\(url.lastPathComponent)"
-        } catch { notice = "保存失败：\(error.localizedDescription)" }
+            guard let original = item.original else { throw CocoaError(.fileReadUnknown) }
+            let url = try ScreenshotEditorFileIO.saveImageToDownloads(original)
+            notice = .success("已保存到下载：\(url.lastPathComponent)")
+        } catch {
+            notice = .failure("保存失败：\(error.localizedDescription)")
+        }
     }
+
     private func pixelDescription(_ item: HistoryItem) -> String {
         if let size = item.pixelSize {
-            return "\(Int(size.width)) × \(Int(size.height)) px"
+            return "\(Int(size.width))×\(Int(size.height))"
         }
         guard let cg = item.image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return "" }
-        return "\(cg.width) × \(cg.height) px"
+        return "\(cg.width)×\(cg.height)"
     }
 }

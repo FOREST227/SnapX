@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import XCTest
 @testable import SnapX
 
@@ -119,19 +120,21 @@ final class EdgeSnappingOverlayTests: XCTestCase {
     }
 
     @MainActor func testExperimentDefaultsOffAndPersistsExplicitChoice() {
-        let defaults = UserDefaults.standard
+        let suite = "SnapX.Tests." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
         let previous = defaults.object(forKey: "experimentalEdgeSnapping")
         defer {
             if let previous { defaults.set(previous, forKey: "experimentalEdgeSnapping") }
             else { defaults.removeObject(forKey: "experimentalEdgeSnapping") }
         }
         defaults.removeObject(forKey: "experimentalEdgeSnapping")
-        let state = AppState()
+        let state = AppState(defaults: defaults)
         XCTAssertFalse(state.isEdgeSnappingEnabled)
         state.isEdgeSnappingEnabled = true
-        XCTAssertTrue(AppState().isEdgeSnappingEnabled)
+        XCTAssertTrue(AppState(defaults: defaults).isEdgeSnappingEnabled)
         state.isEdgeSnappingEnabled = false
-        XCTAssertFalse(AppState().isEdgeSnappingEnabled)
+        XCTAssertFalse(AppState(defaults: defaults).isEdgeSnappingEnabled)
     }
 
     @MainActor private func event(_ type: NSEvent.EventType, at point: CGPoint, canvas: NSView,
@@ -143,7 +146,7 @@ final class EdgeSnappingOverlayTests: XCTestCase {
     private func keyEvent(modifiers: NSEvent.ModifierFlags) throws -> NSEvent {
         try XCTUnwrap(NSEvent.keyEvent(with: .flagsChanged, location: .zero, modifierFlags: modifiers,
             timestamp: 0, windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "",
-            isARepeat: false, keyCode: 58))
+            isARepeat: false, keyCode: UInt16(kVK_Option)))
     }
     private func frame(size: CGSize) throws -> CGImage {
         let w = Int(size.width), h = Int(size.height)

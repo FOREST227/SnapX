@@ -45,20 +45,19 @@ final class ThemeManager: ObservableObject {
     static let shared = ThemeManager()
     static let themeChangedNotification = Notification.Name("ThemeManager.themeChanged")
 
+    private let preferences = AppPreferences(defaults: AppResources.preferences)
+
     @Published var currentTheme: AppTheme {
         didSet {
             guard oldValue != currentTheme else { return }
-            UserDefaults.standard.set(currentTheme.rawValue, forKey: Self.themeKey)
+            preferences.appTheme = currentTheme
             applyTheme()
             NotificationCenter.default.post(name: Self.themeChangedNotification, object: nil)
         }
     }
 
-    private static let themeKey = "app_theme"
-
     private init() {
-        let savedTheme = UserDefaults.standard.string(forKey: Self.themeKey) ?? "system"
-        currentTheme = AppTheme(rawValue: savedTheme) ?? .system
+        currentTheme = preferences.appTheme
         applyTheme()
     }
 

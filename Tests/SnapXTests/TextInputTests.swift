@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import SwiftUI
 import XCTest
 @testable import SnapX
@@ -35,7 +36,7 @@ final class TextInputTests: XCTestCase {
         XCTAssertEqual(committed, "", "Style-control focus must not finish editing")
         let finish = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero,
             modifierFlags: .command, timestamp: 0, windowNumber: window.windowNumber,
-            context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+            context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: UInt16(kVK_Return)))
         input.keyDown(with: finish)
         XCTAssertEqual(committed, "new")
         committed = ""

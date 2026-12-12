@@ -5,7 +5,7 @@ import PackageDescription
 let package = Package(
     name: "SnapX",
     platforms: [
-        .macOS(.v13),
+        .macOS(.v26),
     ],
     products: [
         .executable(
@@ -14,8 +14,11 @@ let package = Package(
         ),
     ],
     targets: [
+        .target(name: "SnapXCore"),
+        .testTarget(name: "SnapXCoreTests", dependencies: ["SnapXCore"]),
         .executableTarget(
             name: "SnapX",
+            dependencies: ["SnapXCore"],
             path: "Sources/SnapX"
         ),
         .testTarget(name: "SnapXTests", dependencies: ["SnapX"]),

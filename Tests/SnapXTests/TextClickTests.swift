@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import XCTest
 import SwiftUI
 @testable import SnapX
@@ -48,7 +49,7 @@ final class TextClickTests: XCTestCase {
         try await Task.sleep(nanoseconds: 30_000_000)
         let finish = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
             timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "\r",
-            charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+            charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: UInt16(kVK_Return)))
         input.keyDown(with: finish)
         XCTAssertFalse(model.hasActiveTextDraft)
         guard case let .text(annotation) = model.annotations.first else { return XCTFail("Expected committed text") }

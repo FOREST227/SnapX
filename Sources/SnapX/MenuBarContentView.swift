@@ -3,137 +3,192 @@ import SwiftUI
 @MainActor
 struct MenuBarContentView: View {
     @ObservedObject var appState: AppState
+    @ObservedObject private var history: ScreenshotHistory
     /// Only the live popover animates in; snapshots and previews render settled.
     var animatesEntrance = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hasEntered = false
+    @State private var confirmClosePins = false
+    @State private var confirmQuickCopy = false
+
+    init(appState: AppState, animatesEntrance: Bool = false) {
+        self.appState = appState
+        self.history = appState.history
+        self.animatesEntrance = animatesEntrance
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            header
-                .padding(.bottom, 14)
-            if !allPermissionsGranted {
-                permissionNotice
-                    .padding(.bottom, 14)
+        GlassEffectContainer(spacing: 10) {
+            VStack(alignment: .leading, spacing: 0) {
+                header
+                    .padding(.bottom, 12)
+
+                if !allPermissionsGranted {
+                    permissionNotice
+                        .padding(.bottom, 12)
+                }
+
+                captureActions
+
+                pinControls
+                    .padding(.top, 12)
+
+                Divider()
+                    .padding(.top, 12)
+                    .padding(.bottom, 10)
+
+                footer
             }
-            captureActions
-            PanelHairline()
-                .padding(.vertical, 12)
-            pinControls
-            PanelHairline()
-                .padding(.top, 12)
-                .padding(.bottom, 8)
-            footer
+            .padding(.horizontal, 14)
+            .padding(.top, 14)
+            .padding(.bottom, 12)
+            .frame(width: AppPanelStyle.width)
+            .opacity(isSettled ? 1 : 0)
+            .offset(y: isSettled ? 0 : 4)
         }
-        .padding(.horizontal, 14)
-        .padding(.top, 16)
-        .padding(.bottom, 10)
-        .frame(width: AppPanelStyle.width)
-        .opacity(isSettled ? 1 : 0)
-        .offset(y: isSettled ? 0 : 4)
-        .tint(AppPanelStyle.accent)
         .onAppear {
             appState.refreshPermissionStates()
             withAnimation(AppMotion.enter(reduceMotion)) { hasEntered = true }
         }
         .onDisappear { hasEntered = false }
+        .alert("切换到快捷卡片？", isPresented: $confirmQuickCopy) {
+            Button("取消", role: .cancel) {}
+            Button("切换") { appState.postCaptureLandingMode = .quickAccessCard }
+        } message: {
+            Text("松手后会先复制原图并加入历史。需要遮盖敏感内容时，请使用原地标注。")
+        }
+        .alert("关闭所有钉图？", isPresented: $confirmClosePins) {
+            Button("取消", role: .cancel) {}
+            Button("关闭全部", role: .destructive) { appState.clearPinnedShots() }
+        } message: {
+            Text("未保存的钉图可能无法找回。")
+        }
     }
 
     private var isSettled: Bool { !animatesEntrance || hasEntered }
 
+    static func workflowCaption(timing: CaptureTimingMode, landing: PostCaptureLandingMode) -> String {
+        let timingLabel = timing == .freezeFirst ? "触发即冻结" : "确认时冻结"
+        let action = landing == .quickAccessCard ? "快捷卡片" : "原地标注"
+        return timingLabel + " · " + action
+    }
+
     private var header: some View {
-        HStack(alignment: .firstTextBaseline) {
-            VStack(alignment: .leading, spacing: 3) {
+        HStack(spacing: 10) {
+            Image(systemName: "viewfinder")
+                .font(.system(size: 14.5, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: 32, height: 32)
+                .background(AppPanelStyle.opticalPrimarySolid, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 2) {
                 Text("SnapX")
-                    .font(.system(size: 17, weight: .medium))
-                Text("快速截屏、标注、钉图")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
-            if allPermissionsGranted {
-                HStack(spacing: 5) {
-                    Circle()
-                        .fill(AppPanelStyle.success)
-                        .frame(width: 6, height: 6)
-                    Text("已就绪")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
+                    .font(.system(size: 15, weight: .bold))
+                Button {
+                    if appState.postCaptureLandingMode == .directAnnotate {
+                        confirmQuickCopy = true
+                    } else {
+                        appState.postCaptureLandingMode = .directAnnotate
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(Self.workflowCaption(timing: appState.captureTimingMode, landing: appState.postCaptureLandingMode))
+                        Image(systemName: "arrow.left.arrow.right")
+                            .font(.system(size: 9, weight: .semibold))
+                    }
+                        .font(.system(size: 11))
+                        .foregroundStyle(AppPanelStyle.opticalHighlightText)
+                        .lineLimit(1)
                 }
-                .help("屏幕录制与辅助功能均已授权")
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel("权限已就绪")
+                .buttonStyle(.plain)
+                .help("切换截图后的操作。快捷卡片会先复制原图。")
+                .accessibilityHint("切换原地标注或先复制原图并显示快捷卡片")
             }
+
+            Spacer(minLength: 4)
+
+            Text("v\(appVersion)")
+                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .glassEffect(.clear, in: .capsule)
         }
         .padding(.horizontal, 2)
     }
 
     private var permissionNotice: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Label("需要授权后才能正常使用", systemImage: "exclamationmark.triangle.fill")
-                .font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(AppPanelStyle.warning)
+        let missingText: String = {
+            if appState.permissionStatus != .granted && !appState.isAccessibilityPermissionGranted {
+                return "需要授权：屏幕录制与辅助功能"
+            } else if appState.permissionStatus != .granted {
+                return "需要授权：屏幕录制未开启"
+            } else {
+                return "需要授权：辅助功能未开启"
+            }
+        }()
 
-            permissionStatusRow(
-                title: "屏幕录制",
-                isGranted: appState.permissionStatus == .granted,
-                missingDetail: "未授权会导致无法截图"
-            )
-            permissionStatusRow(
-                title: "辅助功能",
-                isGranted: appState.isAccessibilityPermissionGranted,
-                missingDetail: "未授权时快捷键可能无响应"
-            )
+        return HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.orange)
+                .accessibilityHidden(true)
 
-            HStack(spacing: 8) {
-                if appState.permissionStatus == .needsPermission {
-                    Button("授权屏幕录制", action: appState.requestScreenCaptureAccess)
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                }
-                if !appState.isAccessibilityPermissionGranted {
-                    Button("授权辅助功能", action: appState.requestAccessibilityAccess)
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+            Text(missingText)
+                .font(.system(size: 11.5, weight: .medium))
+                .lineLimit(1)
+                .truncationMode(.tail)
+
+            Spacer(minLength: 4)
+
+            Button("去开启") {
+                if appState.permissionStatus != .granted {
+                    appState.requestScreenCaptureAccess()
+                } else {
+                    appState.requestAccessibilityAccess()
                 }
             }
+            .buttonStyle(.glassProminent)
+            .tint(.orange)
+            .controlSize(.small)
         }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(AppPanelStyle.warning.opacity(0.09), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-    }
-
-    private func permissionStatusRow(title: String, isGranted: Bool, missingDetail: String) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: isGranted ? "checkmark.circle.fill" : "circle.dashed")
-                .foregroundStyle(isGranted ? AppPanelStyle.success : AppPanelStyle.warning)
-                .accessibilityHidden(true)
-            Text(title)
-                .font(.system(size: 12.5))
-            Spacer(minLength: 8)
-            Text(isGranted ? "已授权" : missingDetail)
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(title)\(isGranted ? "已授权" : "未授权")")
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .glassEffect(.regular.tint(.orange.opacity(0.16)), in: .rect(cornerRadius: 11))
     }
 
     private var captureActions: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 4) {
             Button(action: appState.startFramedCapture) {
-                menuLabel(title: "框选截图", shortcut: appState.framedHotKeyDisplay, systemImage: "camera.viewfinder")
+                menuLabel(title: "框选截图", shortcut: appState.framedHotKeyDisplay, systemImage: "viewfinder")
+                    .padding(.vertical, 2)
             }
-            .buttonStyle(MenuPrimaryButtonStyle())
-            .padding(.bottom, 4)
+            .buttonStyle(OpticalActionStyle(.primary, height: 36, inset: 11, radius: 10))
+            .padding(.bottom, 3)
 
             Button(action: appState.startDisplayCapture) {
-                menuLabel(title: "全屏截图", shortcut: appState.displayHotKeyDisplay, systemImage: "rectangle.dashed")
+                menuLabel(title: "全屏截图", shortcut: appState.displayHotKeyDisplay, systemImage: "macwindow.on.rectangle")
+            }
+            .buttonStyle(MenuRowButtonStyle())
+
+            Button(action: appState.startOCRCapture) {
+                menuLabel(title: "提字与扫码", shortcut: appState.ocrHotKeyDisplay, systemImage: "text.viewfinder")
+            }
+            .buttonStyle(MenuRowButtonStyle())
+
+            Button { appState.pasteClipboardToPin() } label: {
+                menuLabel(title: "从剪贴板钉图", shortcut: appState.pasteToPinHotKeyDisplay, systemImage: "pin.square")
             }
             .buttonStyle(MenuRowButtonStyle())
 
             Button(action: appState.openHistory) {
-                menuLabel(title: "截图历史", shortcut: appState.historyHotKeyDisplay, systemImage: "clock.arrow.circlepath")
+                menuLabel(
+                    title: history.items.isEmpty ? "截图历史" : "截图历史  \(history.items.count)",
+                    shortcut: appState.historyHotKeyDisplay,
+                    systemImage: "photo.on.rectangle.angled"
+                )
             }
             .buttonStyle(MenuRowButtonStyle())
         }
@@ -142,207 +197,153 @@ struct MenuBarContentView: View {
     private func menuLabel(title: String, shortcut: String, systemImage: String) -> some View {
         HStack(spacing: 10) {
             Image(systemName: systemImage)
-                .font(.system(size: 13))
+                .font(.system(size: 13.5, weight: .medium))
                 .frame(width: 18)
             Text(title)
             Spacer()
             Text(shortcut)
-                .font(.system(size: 12))
+                .font(.system(size: 11.5, weight: .medium, design: .monospaced))
                 .monospacedDigit()
-                .opacity(0.6)
+                .padding(.horizontal, 6)
+                .frame(height: 20)
+                .background(Color.primary.opacity(0.075), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                .accessibilityLabel("快捷键 \(shortcut)")
         }
         .frame(maxWidth: .infinity)
     }
 
     private var pinControls: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("钉图")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(.secondary)
+            HStack(spacing: 6) {
+                Label(appState.pinnedCount > 0 ? "钉图 · \(appState.pinnedCount) 张" : "钉图设置", systemImage: "pin.fill")
+                    .font(.system(size: 12, weight: .semibold))
+
                 Spacer()
-                Button("清空", action: appState.clearPinnedShots)
-                    .buttonStyle(.plain)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(appState.pinnedCount == 0 ? AnyShapeStyle(.tertiary) : AnyShapeStyle(AppPanelStyle.error))
-                    .disabled(appState.pinnedCount == 0)
-                    .help("关闭所有钉图")
+
+                if appState.pinnedCount > 0 {
+                    Button(appState.arePinnedWindowsHidden ? "全部显示" : "全部隐藏", action: appState.togglePinnedVisibility)
+                        .buttonStyle(.plain)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(appState.pinnedCount == 0 ? .tertiary : .secondary)
+                        .disabled(appState.pinnedCount == 0)
+                        .help("临时隐藏或恢复全部桌面钉图")
+
+                    Text("·")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.tertiary)
+
+                    Button("关闭全部") { confirmClosePins = true }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(appState.pinnedCount == 0 ? AnyShapeStyle(.tertiary) : AnyShapeStyle(Color.red))
+                        .disabled(appState.pinnedCount == 0)
+                        .help("关闭所有钉图")
+                } else {
+                    Text("暂无钉图").font(.system(size: 11)).foregroundStyle(.secondary)
+                }
             }
 
             HStack(spacing: 10) {
-                Text("透明度")
-                    .font(.system(size: 13))
+                Text("不透明度")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
                 Slider(value: pinOpacityBinding, in: 0.25 ... 1)
                     .controlSize(.small)
                     .accessibilityLabel("钉图透明度")
                 Text("\(Int(appState.pinOpacity * 100))%")
-                    .font(.system(size: 12))
+                    .font(.system(size: 11.5, weight: .medium, design: .monospaced))
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
                     .frame(width: 36, alignment: .trailing)
             }
 
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
+            HStack(alignment: .center, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
                     Text("鼠标穿透")
-                        .font(.system(size: 13))
-                    Spacer()
-                    Toggle("允许钉图鼠标穿透", isOn: mousePassthroughBinding)
-                        .labelsHidden()
-                        .toggleStyle(.switch)
-                        .controlSize(.mini)
-                        .accessibilityHint("统一设置所有钉图的鼠标穿透；单张钉图可双击左上角图钉单独切换。")
+                        .font(.system(size: 12.5, weight: .medium))
+                    Text("按住 ⌥ 可临时操作钉图")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
-                Text("开启后可点击钉图下方的窗口。\n双击钉图左上角图钉可单独切换。")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                Toggle("允许钉图鼠标穿透", isOn: mousePassthroughBinding)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .accessibilityHint("统一设置所有钉图的鼠标穿透；穿透态按住 Option 键可随时操作。")
             }
         }
-        .padding(.horizontal, 2)
+        .padding(12)
+        .opticalGlassSurface(cornerRadius: 14, clearStyle: true)
     }
 
     private var footer: some View {
-        HStack(spacing: 2) {
-            Text("钉图 \(appState.pinnedCount) 张 · v\(appVersion)")
-                .font(.system(size: 11))
-                .monospacedDigit()
-                .foregroundStyle(.tertiary)
-                .padding(.leading, 2)
+        HStack(spacing: 8) {
+            Button(action: appState.openSettings) {
+                Label("设置…", systemImage: "gearshape")
+                    .font(.system(size: 12, weight: .medium))
+            }
+            .buttonStyle(OpticalActionStyle())
+            .help("打开 SnapX 设置")
+
             Spacer()
-            Button(action: appState.openSettings) { Image(systemName: "gearshape") }
-                .buttonStyle(MenuIconButtonStyle())
-                .help("设置")
-                .accessibilityLabel("设置")
-            Button(action: openGitHubReleases) { Image(systemName: "arrow.up.right.square") }
-                .buttonStyle(MenuIconButtonStyle())
-                .help("GitHub 发布页")
-                .accessibilityLabel("GitHub 发布页")
-            Button(action: appState.restart) { Image(systemName: "arrow.clockwise") }
-                .buttonStyle(MenuIconButtonStyle())
-                .help("重启 SnapX")
-                .accessibilityLabel("重启 SnapX")
-            Button(action: appState.quit) { Image(systemName: "power") }
-                .buttonStyle(MenuIconButtonStyle())
+
+            Button(action: appState.restart) {
+                Image(systemName: "arrow.clockwise")
+            }
+            .buttonStyle(OpticalActionStyle(inset: 8, radius: 14))
+            .help("重启 SnapX")
+            .accessibilityLabel("重启 SnapX")
+
+            Button("退出 SnapX", action: appState.quit)
+                .buttonStyle(OpticalActionStyle())
                 .help("退出 SnapX")
-                .accessibilityLabel("退出 SnapX")
         }
     }
 
     private var pinOpacityBinding: Binding<Double> {
         Binding(
             get: { appState.pinOpacity },
-            set: { newValue in
-                appState.updatePinOpacity(newValue)
-            }
+            set: { newValue in appState.updatePinOpacity(newValue) }
         )
     }
 
     private var mousePassthroughBinding: Binding<Bool> {
         Binding(
             get: { appState.isMousePassthroughEnabled },
-            set: { newValue in
-                appState.setMousePassthroughEnabled(newValue)
-            }
+            set: { newValue in appState.setMousePassthroughEnabled(newValue) }
         )
     }
 
     private var appVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+        if Bundle.main.bundleIdentifier == "com.wuqicheng.snapboard",
+           let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String {
+            return ver
+        }
+        return "0.8"
     }
 
     private var allPermissionsGranted: Bool {
         appState.permissionStatus == .granted && appState.isAccessibilityPermissionGranted
     }
-
-    private func openGitHubReleases() {
-        if let url = URL(string: "https://github.com/Forest227/SnapX/releases/latest") {
-            NSWorkspace.shared.open(url)
-        }
-    }
 }
 
-private struct PanelHairline: View {
-    var body: some View {
-        Rectangle()
-            .fill(Color.primary.opacity(0.08))
-            .frame(height: 0.5)
-            .padding(.horizontal, 2)
-    }
-}
-
-/// The single filled action in the panel; slightly desaturated so it anchors
-/// the layout without shouting over the native material.
-struct MenuPrimaryButtonStyle: ButtonStyle {
-    @Environment(\.isEnabled) private var isEnabled
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 13, weight: .medium))
-            .foregroundStyle(Color.white)
-            .padding(.horizontal, 10)
-            .frame(height: 34)
-            .background {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(AppPanelStyle.accent)
-                    .saturation(0.86)
-            }
-            .modifier(MenuHoverHighlight(color: Color.white.opacity(0.10), radius: 8))
-            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .opacity(isEnabled ? (configuration.isPressed ? 0.8 : 1) : 0.5)
-    }
-}
-
-/// Borderless menu row: only the hover highlight reveals the hit area.
 struct MenuRowButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
         configuration.label
-            .font(.system(size: 13))
+            .font(.system(size: 12.5, weight: .medium))
             .foregroundStyle(Color.primary)
-            .padding(.horizontal, 10)
-            .frame(height: 30)
+            .padding(.horizontal, 11)
+            .frame(height: 32)
             .background {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(Color.primary.opacity(configuration.isPressed ? 0.10 : 0))
+                shape.fill(Color.primary.opacity(configuration.isPressed ? 0.12 : 0))
             }
-            .modifier(MenuHoverHighlight(color: Color.primary.opacity(0.07), radius: 7))
-            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .modifier(MenuHoverHighlight(color: Color.primary.opacity(0.08), radius: 9))
+            .contentShape(shape)
             .opacity(isEnabled ? 1 : 0.5)
-    }
-}
-
-struct MenuIconButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 12.5))
-            .foregroundStyle(.secondary)
-            .frame(width: 26, height: 26)
-            .background {
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(Color.primary.opacity(configuration.isPressed ? 0.12 : 0))
-            }
-            .modifier(MenuHoverHighlight(color: Color.primary.opacity(0.07), radius: 6))
-            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-    }
-}
-
-/// Hover fill shared by borderless panel and toolbar buttons.
-struct MenuHoverHighlight: ViewModifier {
-    let color: Color
-    let radius: CGFloat
-    @State private var isHovering = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    func body(content: Content) -> some View {
-        content
-            .overlay {
-                RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .fill(isHovering ? color : .clear)
-                    .allowsHitTesting(false)
-            }
-            .onHover { isHovering = $0 }
-            .animation(reduceMotion ? nil : .easeOut(duration: isHovering ? 0.12 : 0.18), value: isHovering)
     }
 }

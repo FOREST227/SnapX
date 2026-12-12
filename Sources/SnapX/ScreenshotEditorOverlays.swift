@@ -28,37 +28,40 @@ struct SelectionFrameChromeView: View {
     let size: CGSize
     let borderColor: Color
 
-    private let handleSize: CGFloat = 7
-
     var body: some View {
         ZStack {
+            // Inner high-contrast hairline so selection edges stay legible over bright/matching backgrounds
+            RoundedRectangle(cornerRadius: max(1, SelectionChromeStyle.frameCornerRadius - 1), style: .continuous)
+                .strokeBorder(Color.white.opacity(0.60), lineWidth: 1)
+                .padding(1)
+
             RoundedRectangle(cornerRadius: SelectionChromeStyle.frameCornerRadius, style: .continuous)
                 .stroke(borderColor, lineWidth: SelectionChromeStyle.frameLineWidth)
 
-            ForEach(Array(handleCenters.enumerated()), id: \.offset) { _, center in
-                Rectangle()
-                    .fill(borderColor)
-                    .frame(width: handleSize, height: handleSize)
-                    .position(center)
+            // Tactile rounded L-corner brackets protruding slightly outside the 4 corners (matches fusion_01)
+            Path { path in
+                let out: CGFloat = 1.5
+                let minX = -out
+                let minY = -out
+                let maxX = size.width + out
+                let maxY = size.height + out
+                let arm = min(SelectionChromeStyle.cornerBracketLength, min(size.width, size.height) * 0.35)
+                guard arm >= 4 else { return }
+                path.move(to: CGPoint(x: minX, y: minY + arm)); path.addLine(to: CGPoint(x: minX, y: minY)); path.addLine(to: CGPoint(x: minX + arm, y: minY))
+                path.move(to: CGPoint(x: maxX - arm, y: minY)); path.addLine(to: CGPoint(x: maxX, y: minY)); path.addLine(to: CGPoint(x: maxX, y: minY + arm))
+                path.move(to: CGPoint(x: minX, y: maxY - arm)); path.addLine(to: CGPoint(x: minX, y: maxY)); path.addLine(to: CGPoint(x: minX + arm, y: maxY))
+                path.move(to: CGPoint(x: maxX - arm, y: maxY)); path.addLine(to: CGPoint(x: maxX, y: maxY)); path.addLine(to: CGPoint(x: maxX, y: maxY - arm))
             }
+            .stroke(
+                borderColor,
+                style: StrokeStyle(
+                    lineWidth: SelectionChromeStyle.cornerBracketWidth,
+                    lineCap: .round,
+                    lineJoin: .round
+                )
+            )
         }
         .frame(width: size.width, height: size.height)
-    }
-
-    private var handleCenters: [CGPoint] {
-        let width = size.width
-        let height = size.height
-
-        return [
-            CGPoint(x: 0, y: 0),
-            CGPoint(x: width / 2, y: 0),
-            CGPoint(x: width, y: 0),
-            CGPoint(x: 0, y: height / 2),
-            CGPoint(x: width, y: height / 2),
-            CGPoint(x: 0, y: height),
-            CGPoint(x: width / 2, y: height),
-            CGPoint(x: width, y: height),
-        ]
     }
 }
 
@@ -92,56 +95,29 @@ struct MosaicMaskView: View {
     let draftBrushSize: CGFloat
     let imageSize: CGSize
     let displaySize: CGSize
+    var solid = false
 
     var body: some View {
         Canvas { context, _ in
             for annotation in annotations {
-                guard case let .mosaic(mosaic) = annotation else { continue }
-                strokeMosaic(points: mosaic.points, brushSize: mosaic.brushSize, in: &context)
+                guard case let .mosaic(mosaic) = annotation, mosaic.solid == solid else { continue }
+                let displayPoints = mosaic.points.map(imagePointToDisplayPoint)
+                let outline = AnnotationGeometry.strokedOutline(
+                    points: displayPoints,
+                    width: max(mosaic.brushSize * displayScale, 1)
+                )
+                context.fill(Path(outline), with: .color(.white))
             }
 
             if !draftPoints.isEmpty {
-                strokeDraft(points: draftPoints, in: &context)
+                let outline = AnnotationGeometry.strokedOutline(
+                    points: draftPoints,
+                    width: max(draftBrushSize * displayScale, 1)
+                )
+                context.fill(Path(outline), with: .color(.white))
             }
         }
         .frame(width: displaySize.width, height: displaySize.height)
-    }
-
-    private func strokeMosaic(points: [CGPoint], brushSize: CGFloat, in context: inout GraphicsContext) {
-        let displayPoints = points.map(imagePointToDisplayPoint)
-        let lineWidth = max(brushSize * displayScale, 1)
-        stroke(points: displayPoints, lineWidth: lineWidth, in: &context)
-    }
-
-    private func strokeDraft(points: [CGPoint], in context: inout GraphicsContext) {
-        stroke(points: points, lineWidth: max(draftBrushSize * displayScale, 1), in: &context)
-    }
-
-    private func stroke(points: [CGPoint], lineWidth: CGFloat, in context: inout GraphicsContext) {
-        guard let first = points.first else { return }
-
-        if points.count == 1 {
-            let rect = CGRect(
-                x: first.x - (lineWidth / 2),
-                y: first.y - (lineWidth / 2),
-                width: lineWidth,
-                height: lineWidth
-            )
-            context.fill(Path(ellipseIn: rect), with: .color(.white))
-            return
-        }
-
-        var path = Path()
-        path.move(to: first)
-        for point in points.dropFirst() {
-            path.addLine(to: point)
-        }
-
-        context.stroke(
-            path,
-            with: .color(.white),
-            style: StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round)
-        )
     }
 
     private var displayScale: CGFloat {
@@ -149,10 +125,7 @@ struct MosaicMaskView: View {
     }
 
     private func imagePointToDisplayPoint(_ point: CGPoint) -> CGPoint {
-        CGPoint(
-            x: point.x * displayScale,
-            y: point.y * displayScale
-        )
+        CGPoint(x: point.x * displayScale, y: point.y * displayScale)
     }
 }
 
@@ -204,10 +177,12 @@ struct ToolShortcutsOverlay: View {
                 shortcutItem(key: "5", tool: "直线")
                 shortcutItem(key: "6", tool: "画笔")
                 shortcutItem(key: "7", tool: "马赛克")
+                shortcutItem(key: "8", tool: "序号")
             }
             HStack(spacing: 12) {
+                shortcutItem(key: "P", tool: "原位成钉")
                 shortcutItem(key: "⌘Z", tool: "撤销")
-                shortcutItem(key: "⌘Y / ⇧⌘Z", tool: "重做")
+                shortcutItem(key: "⇧⌘Z", tool: "重做")
             }
         }
         .padding(16)

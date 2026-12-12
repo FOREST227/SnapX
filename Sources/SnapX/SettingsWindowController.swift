@@ -4,10 +4,21 @@ import SwiftUI
 @MainActor
 final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     init(appState: AppState) {
-        let hostingView = NSHostingView(rootView: SettingsView(appState: appState, windowControlsInset: 36)
-            .ignoresSafeArea(.container, edges: .top))
+        let hostingView = NSHostingView(
+            rootView: SettingsView(
+                appState: appState,
+                windowControlsInset: 36,
+                usesGlassWindowChrome: true,
+                usesTabbedToolbarLayout: true,
+                fixedWidth: nil
+            )
+            .ignoresSafeArea(.container, edges: .top)
+        )
+        hostingView.wantsLayer = true
+        hostingView.layer?.backgroundColor = .clear
+
         let window = NSWindow(
-            contentRect: CGRect(x: 0, y: 0, width: AppPanelStyle.width, height: 800),
+            contentRect: CGRect(x: 0, y: 0, width: AppPanelStyle.settingsIdealWidth, height: AppPanelStyle.settingsIdealHeight),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
@@ -19,13 +30,15 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.titlebarSeparatorStyle = .none
+        window.isOpaque = false
+        window.backgroundColor = .clear
         window.isReleasedWhenClosed = false
-        window.contentMinSize = CGSize(width: AppPanelStyle.width, height: 600)
-        window.contentMaxSize = CGSize(width: AppPanelStyle.width, height: .greatestFiniteMagnitude)
+        window.contentMinSize = CGSize(width: AppPanelStyle.width, height: 420)
+        window.contentMaxSize = CGSize(width: 780, height: CGFloat.greatestFiniteMagnitude)
         window.center()
-        window.contentView = hostingView
+        window.contentView = AppPanelStyle.makeWindowGlassRootView(wrapping: hostingView)
         window.delegate = self
-        window.setFrameAutosaveName("SnapXSettingsWindow")
+        window.setFrameAutosaveName("SnapXSettingsWindowV4")
     }
 
     @available(*, unavailable)
@@ -35,8 +48,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
     func present() {
         if let window {
-            let height = max(window.contentView?.bounds.height ?? 800, 600)
-            window.setContentSize(CGSize(width: AppPanelStyle.width, height: height))
+            let currentWidth = max(window.contentView?.bounds.width ?? AppPanelStyle.settingsIdealWidth, AppPanelStyle.settingsIdealWidth)
+            let currentHeight = max(window.contentView?.bounds.height ?? AppPanelStyle.settingsIdealHeight, 460)
+            window.setContentSize(CGSize(width: currentWidth, height: currentHeight))
         }
         showWindow(nil)
         window?.makeKeyAndOrderFront(nil)

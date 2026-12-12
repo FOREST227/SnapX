@@ -1,4 +1,4 @@
-import ApplicationServices
+import Combine
 import AppKit
 import Carbon.HIToolbox
 import Foundation
@@ -14,82 +14,174 @@ enum ScreenCapturePermissionStatus {
 final class AppState: ObservableObject {
     @Published private(set) var framedHotKeyConfiguration: HotKeyConfiguration
     @Published private(set) var displayHotKeyConfiguration: HotKeyConfiguration
+    @Published private(set) var ocrHotKeyConfiguration: HotKeyConfiguration
+    @Published private(set) var pasteToPinHotKeyConfiguration: HotKeyConfiguration
     @Published private(set) var historyHotKeyConfiguration: HotKeyConfiguration
+
     @Published private(set) var permissionStatus: ScreenCapturePermissionStatus = .needsPermission
     @Published private(set) var isAccessibilityPermissionGranted = false
     @Published private(set) var pinnedCount = 0
+    @Published private(set) var arePinnedWindowsHidden = false
     @Published private(set) var pinOpacity = 1.0
     @Published private(set) var isMousePassthroughEnabled = false
     @Published private(set) var isLaunchAtLoginEnabled = false
     @Published private(set) var launchAtLoginStatusMessage = ""
+
     @Published var currentTheme: AppTheme {
         didSet {
             ThemeManager.shared.currentTheme = currentTheme
         }
     }
+
     @Published var captureTimingMode: CaptureTimingMode {
         didSet {
             captureCoordinator.captureTimingMode = captureTimingMode
-            UserDefaults.standard.set(captureTimingMode.rawValue, forKey: "captureTimingMode")
+            preferences.captureTimingMode = captureTimingMode
+        }
+    }
+
+    @Published var postCaptureLandingMode: PostCaptureLandingMode {
+        didSet {
+            captureCoordinator.postCaptureLandingMode = postCaptureLandingMode
+            preferences.postCaptureLandingMode = postCaptureLandingMode
+        }
+    }
+
+    @Published var quickAccessDismissDuration: QuickAccessDismissDuration {
+        didSet {
+            captureCoordinator.quickAccessDismissDuration = quickAccessDismissDuration
+            preferences.quickAccessDismissDuration = quickAccessDismissDuration
+        }
+    }
+
+    @Published var pinnedStickerRimStyle: PinnedStickerRimStyle {
+        didSet {
+            pinnedWindowManager.setDefaultRimStyle(pinnedStickerRimStyle)
+            preferences.pinnedStickerRimStyle = pinnedStickerRimStyle
+        }
+    }
+
+    @Published var isOpticalLoupeEnabled: Bool {
+        didSet {
+            captureCoordinator.isOpticalLoupeEnabled = isOpticalLoupeEnabled
+            preferences.isOpticalLoupeEnabled = isOpticalLoupeEnabled
+        }
+    }
+
+    private var historyObservation: AnyCancellable?
+    var isHistoryDiskPersistenceEnabled: Bool {
+        get { history.isDiskPersistenceEnabled }
+        set {
+            history.setDiskPersistenceEnabled(newValue)
+            preferences.isHistoryDiskPersistenceEnabled = history.isDiskPersistenceEnabled
         }
     }
 
     @Published var isEdgeSnappingEnabled: Bool {
         didSet {
             captureCoordinator.isEdgeSnappingEnabled = isEdgeSnappingEnabled
-            UserDefaults.standard.set(isEdgeSnappingEnabled, forKey: "experimentalEdgeSnapping")
+            preferences.isEdgeSnappingEnabled = isEdgeSnappingEnabled
         }
     }
 
-    @Published private(set) var edgeSnappingRange: Double = EdgeSnapRange.defaultValue
-
-    func setEdgeSnappingRange(_ value: Double) {
-        edgeSnappingRange = EdgeSnapRange.normalized(value)
-        captureCoordinator.edgeSnappingRange = CGFloat(edgeSnappingRange)
-        UserDefaults.standard.set(edgeSnappingRange, forKey: EdgeSnapRange.preferenceKey)
-    }
+    @Published private(set) var edgeSnappingRange: Double
 
     var dismissStatusPanel: (() -> Void)?
 
-    private let captureCoordinator = CaptureCoordinator()
+    let history: ScreenshotHistory
+    private let preferences: AppPreferences
+    private let permissionsManager = PermissionsManager()
+    private let pinnedWindowManager = PinnedWindowManager()
+    private let captureCoordinator: CaptureCoordinator
     private var hotKeyMonitors: [CaptureShortcutAction: GlobalHotKeyMonitor] = [:]
     private var isHotKeyRecordingActive = false
     private var settingsWindowController: SettingsWindowController?
-    private var applicationDidBecomeActiveObserver: NSObjectProtocol?
-    private var accessibilityPermissionMonitor: Timer?
     private var isConfigured = false
-    private var pendingLaunchScreenCapturePrompt = false
 
-    init() {
-        framedHotKeyConfiguration = Self.loadHotKeyConfiguration(for: .framed)
-        displayHotKeyConfiguration = Self.loadHotKeyConfiguration(for: .display)
-        historyHotKeyConfiguration = Self.loadHotKeyConfiguration(for: .history)
+    init(defaults: UserDefaults = AppResources.preferences, history: ScreenshotHistory = .sessionOnly()) {
+        self.history = history
+        let preferences = AppPreferences(defaults: defaults)
+        self.preferences = preferences
+        self.captureCoordinator = CaptureCoordinator(pinnedWindowManager: pinnedWindowManager, history: history)
+
+        framedHotKeyConfiguration = preferences.loadHotKeyConfiguration(for: .framed)
+        displayHotKeyConfiguration = preferences.loadHotKeyConfiguration(for: .display)
+        ocrHotKeyConfiguration = preferences.loadHotKeyConfiguration(for: .ocrCapture)
+        pasteToPinHotKeyConfiguration = preferences.loadHotKeyConfiguration(for: .pasteToPin)
+        historyHotKeyConfiguration = preferences.loadHotKeyConfiguration(for: .history)
         currentTheme = ThemeManager.shared.currentTheme
-        isEdgeSnappingEnabled = UserDefaults.standard.bool(forKey: "experimentalEdgeSnapping")
 
-        let savedMode = UserDefaults.standard.string(forKey: "captureTimingMode")
-            .flatMap { CaptureTimingMode(rawValue: $0) } ?? .freezeFirst
-        captureTimingMode = savedMode
-        edgeSnappingRange = EdgeSnapRange.load()
-        captureCoordinator.edgeSnappingRange = CGFloat(edgeSnappingRange)
-        captureCoordinator.captureTimingMode = savedMode
-        captureCoordinator.isEdgeSnappingEnabled = isEdgeSnappingEnabled
+        let savedEdgeSnapping = preferences.isEdgeSnappingEnabled
+        let savedTimingMode = preferences.captureTimingMode
+        let savedSnapRange = preferences.edgeSnappingRange
+        let savedLandingMode = preferences.postCaptureLandingMode
+        let savedDismissDuration = preferences.quickAccessDismissDuration
+        let savedRimStyle = preferences.pinnedStickerRimStyle
+        let savedLoupe = preferences.isOpticalLoupeEnabled
+
+        isEdgeSnappingEnabled = savedEdgeSnapping
+        captureTimingMode = savedTimingMode
+        edgeSnappingRange = savedSnapRange
+        postCaptureLandingMode = savedLandingMode
+        quickAccessDismissDuration = savedDismissDuration
+        pinnedStickerRimStyle = savedRimStyle
+        isOpticalLoupeEnabled = savedLoupe
+
+
+        captureCoordinator.isEdgeSnappingEnabled = savedEdgeSnapping
+        captureCoordinator.captureTimingMode = savedTimingMode
+        captureCoordinator.edgeSnappingRange = CGFloat(savedSnapRange)
+        captureCoordinator.postCaptureLandingMode = savedLandingMode
+        captureCoordinator.quickAccessDismissDuration = savedDismissDuration
+        captureCoordinator.isOpticalLoupeEnabled = savedLoupe
+        pinnedWindowManager.setDefaultRimStyle(savedRimStyle)
+
+        historyObservation = history.$isDiskPersistenceEnabled.dropFirst().sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
+
+        permissionsManager.onStateChanged = { [weak self] captureStatus, accessibilityGranted in
+            guard let self else { return }
+            if self.permissionStatus != captureStatus {
+                self.permissionStatus = captureStatus
+            }
+            if self.isAccessibilityPermissionGranted != accessibilityGranted {
+                self.isAccessibilityPermissionGranted = accessibilityGranted
+            }
+        }
+
+        pinnedWindowManager.onCountChanged = { [weak self] count in
+            self?.pinnedCount = count
+        }
+
+        pinnedWindowManager.onVisibilityChanged = { [weak self] hidden in
+            self?.arePinnedWindowsHidden = hidden
+        }
+
+        pinnedWindowManager.onReannotateRequested = { [weak self] image, sourceRect, finish in
+            self?.captureCoordinator.presentEditorForExistingImage(image, sourceRect: sourceRect, onFinish: finish)
+        }
+
+        pinnedWindowManager.onExtractTextRequested = { [weak self] image in
+            self?.captureCoordinator.performSilentOCR(on: image, presentWindowIfRich: true)
+        }
     }
 
-    var framedHotKeyDisplay: String {
-        framedHotKeyConfiguration.displayString
-    }
-
-    var displayHotKeyDisplay: String {
-        displayHotKeyConfiguration.displayString
-    }
-
-    var historyHotKeyDisplay: String {
-        historyHotKeyConfiguration.displayString
-    }
+    var framedHotKeyDisplay: String { framedHotKeyConfiguration.displayString }
+    var displayHotKeyDisplay: String { displayHotKeyConfiguration.displayString }
+    var ocrHotKeyDisplay: String { ocrHotKeyConfiguration.displayString }
+    var pasteToPinHotKeyDisplay: String { pasteToPinHotKeyConfiguration.displayString }
+    var historyHotKeyDisplay: String { historyHotKeyConfiguration.displayString }
 
     var hotKeySummaryDisplay: String {
         "\(framedHotKeyDisplay) / \(displayHotKeyDisplay)"
+    }
+
+    func setEdgeSnappingRange(_ value: Double) {
+        let normalized = EdgeSnapRange.normalized(value)
+        edgeSnappingRange = normalized
+        captureCoordinator.edgeSnappingRange = CGFloat(normalized)
+        preferences.edgeSnappingRange = normalized
     }
 
     func configureApplication() {
@@ -97,102 +189,48 @@ final class AppState: ObservableObject {
         isConfigured = true
 
         NSApp.setActivationPolicy(.accessory)
-        syncCaptureCoordinatorHotKeyHints()
-        installApplicationDidBecomeActiveObserver()
-
-        captureCoordinator.onPinnedWindowsChanged = { [weak self] count in
-            self?.pinnedCount = count
-        }
+        syncCaptureCoordinatorHotKeyHint()
+        permissionsManager.startObserving()
 
         refreshPermissionStates()
         refreshLaunchAtLoginState()
 
-        requestMissingPermissionsOnLaunchIfNeeded()
+        permissionsManager.requestMissingPermissionsOnLaunchIfNeeded()
         registerHotKeys()
     }
 
     func tearDown() {
         hotKeyMonitors.values.forEach { $0.unregister() }
         hotKeyMonitors.removeAll()
-
-        if let applicationDidBecomeActiveObserver {
-            NotificationCenter.default.removeObserver(applicationDidBecomeActiveObserver)
-            self.applicationDidBecomeActiveObserver = nil
-        }
-
-        accessibilityPermissionMonitor?.invalidate()
-        accessibilityPermissionMonitor = nil
+        permissionsManager.tearDown()
     }
 
     func refreshPermissionStatus() {
-        let nextStatus: ScreenCapturePermissionStatus = captureCoordinator.hasScreenCapturePermission ? .granted : .needsPermission
-        if permissionStatus != nextStatus {
-            permissionStatus = nextStatus
-        }
+        permissionsManager.refreshScreenCaptureStatus()
     }
 
     func refreshAccessibilityPermissionStatus() {
-        let granted = Self.hasAccessibilityPermission(prompt: false)
-        if isAccessibilityPermissionGranted != granted {
-            isAccessibilityPermissionGranted = granted
-        }
+        permissionsManager.refreshAccessibilityStatus()
     }
 
     func refreshPermissionStates() {
-        refreshPermissionStatus()
-        refreshAccessibilityPermissionStatus()
+        permissionsManager.refreshStates()
     }
 
     /// Test/preview hook for panel layout snapshots; not used by the app.
     func applyPanelPreviewState(permissionsGranted: Bool, pinnedCount: Int) {
-        permissionStatus = permissionsGranted ? .granted : .needsPermission
-        isAccessibilityPermissionGranted = permissionsGranted
+        permissionsManager.applyPreviewState(granted: permissionsGranted)
         self.pinnedCount = pinnedCount
     }
 
     func requestScreenCaptureAccess() {
         dismissStatusPanel?()
-
-        CGRequestScreenCaptureAccess()
-
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-            guard let self else { return }
-            if CGPreflightScreenCaptureAccess() {
-                self.permissionStatus = .granted
-            } else {
-                self.presentRestartPrompt()
-            }
-        }
-    }
-
-    private func presentRestartPrompt() {
-        let alert = NSAlert()
-        alert.messageText = "需要重启 SnapX"
-        alert.informativeText = "屏幕录制权限已授予，请退出并重新打开 SnapX 使权限生效。"
-        alert.addButton(withTitle: "退出")
-        alert.addButton(withTitle: "稍后")
-        if alert.runModal() == .alertFirstButtonReturn {
-            NSApp.terminate(nil)
-        }
+        permissionsManager.requestScreenCaptureAccessFromUI()
     }
 
     func requestAccessibilityAccess() {
         dismissStatusPanel?()
-
-        if permissionStatus == .needsPermission {
-            pendingLaunchScreenCapturePrompt = true
-        }
-
-        _ = Self.hasAccessibilityPermission(prompt: true)
-        refreshAccessibilityPermissionStatus()
-
-        if pendingLaunchScreenCapturePrompt {
-            startMonitoringAccessibilityPermissionIfNeeded()
-        }
-    }
-
-    func startCapture() {
-        startFramedCapture()
+        permissionsManager.requestAccessibilityAccessFromUI()
     }
 
     func startFramedCapture() {
@@ -207,28 +245,59 @@ final class AppState: ObservableObject {
         }
     }
 
+    func startOCRCapture() {
+        beginCaptureFlow {
+            captureCoordinator.beginOCRSelectionMode()
+        }
+    }
+
+    func pasteClipboardToPin(from pasteboard: NSPasteboard = AppResources.clipboard) {
+        dismissStatusPanel?()
+        guard let image = PasteboardCardRenderer.renderImageForPinning(from: pasteboard) else {
+            NSSound.beep()
+            FloatingToastHUD.shared.show(
+                message: "剪贴板暂无可成钉的图片、色值或文本",
+                symbol: "exclamationmark.triangle.fill",
+                isWarning: true
+            )
+            return
+        }
+        pinnedWindowManager.pin(image: image)
+    }
+
+    func reannotateImage(_ image: NSImage, sourceRect: CGRect? = nil) {
+        dismissStatusPanel?()
+        captureCoordinator.presentEditorForExistingImage(image, sourceRect: sourceRect)
+    }
+
+    func extractTextFromImage(_ image: NSImage) {
+        dismissStatusPanel?()
+        captureCoordinator.performSilentOCR(on: image, presentWindowIfRich: true)
+    }
+
     private func beginCaptureFlow(_ action: () -> Void) {
         dismissStatusPanel?()
 
-        if captureCoordinator.hasScreenCapturePermission || captureCoordinator.requestScreenCapturePermission() {
-            if permissionStatus != .granted {
-                permissionStatus = .granted
-            }
+        if permissionsManager.hasScreenCapturePermission || permissionsManager.requestScreenCapturePermission() {
+            permissionsManager.refreshScreenCaptureStatus()
             action()
             return
         }
 
-        if permissionStatus != .needsPermission {
-            permissionStatus = .needsPermission
-        }
+        permissionsManager.refreshScreenCaptureStatus()
     }
 
     func clearPinnedShots() {
-        captureCoordinator.closeAllPinnedWindows()
+        pinnedWindowManager.closeAll()
     }
 
-    func pinImage(_ image: NSImage) {
-        captureCoordinator.pinImage(image)
+    func togglePinnedVisibility() {
+        guard pinnedCount > 0 else { return }
+        pinnedWindowManager.setAllHidden(!arePinnedWindowsHidden)
+    }
+
+    func pinImage(_ image: NSImage, sourceRect: CGRect? = nil) {
+        pinnedWindowManager.pin(image: image, sourceRect: sourceRect)
     }
 
     func updatePinOpacity(_ opacity: Double) {
@@ -236,14 +305,14 @@ final class AppState: ObservableObject {
         guard abs(pinOpacity - normalizedOpacity) > 0.001 else { return }
 
         pinOpacity = normalizedOpacity
-        captureCoordinator.updatePinnedWindowOpacity(normalizedOpacity)
+        pinnedWindowManager.setOpacity(normalizedOpacity)
     }
 
     func setMousePassthroughEnabled(_ enabled: Bool) {
         guard isMousePassthroughEnabled != enabled else { return }
 
         isMousePassthroughEnabled = enabled
-        captureCoordinator.updatePinnedWindowMousePassthrough(enabled)
+        pinnedWindowManager.setMousePassthrough(enabled)
     }
 
     func quit() {
@@ -273,22 +342,11 @@ final class AppState: ObservableObject {
                 NSApp.terminate(nil)
             }
         } catch {
-            NSSound.beep()
-            let alert = NSAlert()
-            alert.messageText = "无法重启 SnapX"
-            alert.informativeText = error.localizedDescription
-            alert.addButton(withTitle: "好的")
-            alert.runModal()
+            presentAlert(title: "无法重启 SnapX", message: error.localizedDescription)
         }
     }
 
     func refreshLaunchAtLoginState() {
-        guard #available(macOS 13.0, *) else {
-            isLaunchAtLoginEnabled = false
-            launchAtLoginStatusMessage = "当前系统版本不支持这个设置。"
-            return
-        }
-
         let service = SMAppService.mainApp
         switch service.status {
         case .enabled:
@@ -314,11 +372,6 @@ final class AppState: ObservableObject {
     }
 
     func setLaunchAtLoginEnabled(_ enabled: Bool) {
-        guard #available(macOS 13.0, *) else {
-            refreshLaunchAtLoginState()
-            return
-        }
-
         do {
             if enabled {
                 try SMAppService.mainApp.register()
@@ -349,7 +402,6 @@ final class AppState: ObservableObject {
             throw HotKeyConfigurationError.duplicateShortcut(actionTitle: otherAction.title)
         }
 
-        // Register before committing: a conflicting shortcut must not replace the working one.
         let previousMonitor = hotKeyMonitors.removeValue(forKey: action)
         previousMonitor?.unregister()
         let monitor = makeHotKeyMonitor(for: action, configuration: configuration)
@@ -368,8 +420,8 @@ final class AppState: ObservableObject {
         }
 
         setHotKeyConfiguration(configuration, for: action)
-        saveHotKeyConfiguration(configuration, for: action)
-        syncCaptureCoordinatorHotKeyHints()
+        preferences.saveHotKeyConfiguration(configuration, for: action)
+        syncCaptureCoordinatorHotKeyHint()
         if isHotKeyRecordingActive {
             monitor.unregister()
         } else {
@@ -381,7 +433,6 @@ final class AppState: ObservableObject {
         try updateHotKey(for: action, configuration: action.defaultConfiguration)
     }
 
-    /// 录制快捷键期间暂停全局快捷键，避免录制的组合键触发截图动作。
     func setHotKeyRecordingActive(_ active: Bool) {
         isHotKeyRecordingActive = active
         if active {
@@ -398,6 +449,10 @@ final class AppState: ObservableObject {
             framedHotKeyConfiguration
         case .display:
             displayHotKeyConfiguration
+        case .ocrCapture:
+            ocrHotKeyConfiguration
+        case .pasteToPin:
+            pasteToPinHotKeyConfiguration
         case .history:
             historyHotKeyConfiguration
         }
@@ -407,7 +462,7 @@ final class AppState: ObservableObject {
         guard !isHotKeyRecordingActive else { return }
         hotKeyMonitors.values.forEach { $0.unregister() }
         hotKeyMonitors.removeAll()
-        syncCaptureCoordinatorHotKeyHints()
+        syncCaptureCoordinatorHotKeyHint()
 
         var requiresAccessibilityPermission = false
         var registrationFailureStatus: OSStatus?
@@ -417,10 +472,8 @@ final class AppState: ObservableObject {
             switch monitor.register() {
             case .registered:
                 break
-
             case .requiresAccessibilityPermission:
                 requiresAccessibilityPermission = true
-
             case let .failed(status):
                 registrationFailureStatus = status
             }
@@ -440,15 +493,25 @@ final class AppState: ObservableObject {
     private func handleHotKeyAction(_ action: CaptureShortcutAction) {
         guard !isHotKeyRecordingActive else { return }
         switch action {
-        case .framed: startFramedCapture()
-        case .display: startDisplayCapture()
-        case .history: openHistory()
+        case .framed:
+            startFramedCapture()
+        case .display:
+            startDisplayCapture()
+        case .ocrCapture:
+            startOCRCapture()
+        case .pasteToPin:
+            pasteClipboardToPin()
+        case .history:
+            openHistory()
         }
     }
 
     private func makeHotKeyMonitor(for action: CaptureShortcutAction, configuration: HotKeyConfiguration) -> GlobalHotKeyMonitor {
-        GlobalHotKeyMonitor(identifier: action.hotKeyIdentifier, keyCode: configuration.keyCode,
-                            modifiers: configuration.modifiers) { [weak self] in
+        GlobalHotKeyMonitor(
+            identifier: action.hotKeyIdentifier,
+            keyCode: configuration.keyCode,
+            modifiers: configuration.modifiers
+        ) { [weak self] in
             if Thread.isMainThread {
                 MainActor.assumeIsolated {
                     self?.handleHotKeyAction(action)
@@ -467,146 +530,24 @@ final class AppState: ObservableObject {
             framedHotKeyConfiguration = configuration
         case .display:
             displayHotKeyConfiguration = configuration
+        case .ocrCapture:
+            ocrHotKeyConfiguration = configuration
+        case .pasteToPin:
+            pasteToPinHotKeyConfiguration = configuration
         case .history:
             historyHotKeyConfiguration = configuration
         }
     }
 
-    private func saveHotKeyConfiguration(_ configuration: HotKeyConfiguration, for action: CaptureShortcutAction) {
-        let encoder = JSONEncoder()
-        guard let data = try? encoder.encode(configuration) else { return }
-        UserDefaults.standard.set(data, forKey: action.userDefaultsKey)
-    }
-
-    private func syncCaptureCoordinatorHotKeyHints() {
-        captureCoordinator.updateHotKeyHints(
-            framed: framedHotKeyDisplay,
-            display: displayHotKeyDisplay
-        )
-    }
-
-    private func installApplicationDidBecomeActiveObserver() {
-        guard applicationDidBecomeActiveObserver == nil else { return }
-
-        applicationDidBecomeActiveObserver = NotificationCenter.default.addObserver(
-            forName: NSApplication.didBecomeActiveNotification,
-            object: NSApp,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.handlePendingLaunchScreenCapturePromptIfNeeded()
-            }
-        }
-    }
-
-    private func requestMissingPermissionsOnLaunchIfNeeded() {
-        let needsScreenCapture = !captureCoordinator.hasScreenCapturePermission
-        let needsAccessibility = !Self.hasAccessibilityPermission(prompt: false)
-
-        guard needsScreenCapture || needsAccessibility else { return }
-
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
-            self?.requestLaunchPermissions(
-                needsScreenCapture: needsScreenCapture,
-                needsAccessibility: needsAccessibility
-            )
-        }
-    }
-
-    private func requestLaunchPermissions(needsScreenCapture: Bool, needsAccessibility: Bool) {
-        NSApp.activate(ignoringOtherApps: true)
-
-        if needsAccessibility {
-            pendingLaunchScreenCapturePrompt = needsScreenCapture
-            requestAccessibilityAccess()
-            return
-        }
-
-        if needsScreenCapture {
-            let isGranted = captureCoordinator.requestScreenCapturePermission()
-            permissionStatus = isGranted ? .granted : .needsPermission
-        }
-    }
-
-    private func handlePendingLaunchScreenCapturePromptIfNeeded() {
-        guard pendingLaunchScreenCapturePrompt else { return }
-
-        refreshAccessibilityPermissionStatus()
-        guard isAccessibilityPermissionGranted else { return }
-
-        accessibilityPermissionMonitor?.invalidate()
-        accessibilityPermissionMonitor = nil
-        pendingLaunchScreenCapturePrompt = false
-        guard !captureCoordinator.hasScreenCapturePermission else {
-            refreshPermissionStatus()
-            return
-        }
-
-        NSApp.activate(ignoringOtherApps: true)
-        let isGranted = captureCoordinator.requestScreenCapturePermission()
-        permissionStatus = isGranted ? .granted : .needsPermission
-    }
-
-    private func startMonitoringAccessibilityPermissionIfNeeded() {
-        guard accessibilityPermissionMonitor == nil else { return }
-
-        accessibilityPermissionMonitor = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: true) { [weak self] timer in
-            guard self != nil else {
-                timer.invalidate()
-                return
-            }
-
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-
-                guard self.pendingLaunchScreenCapturePrompt else {
-                    self.accessibilityPermissionMonitor?.invalidate()
-                    self.accessibilityPermissionMonitor = nil
-                    return
-                }
-
-                self.handlePendingLaunchScreenCapturePromptIfNeeded()
-                if !self.pendingLaunchScreenCapturePrompt {
-                    self.accessibilityPermissionMonitor?.invalidate()
-                    self.accessibilityPermissionMonitor = nil
-                }
-            }
-        }
-    }
-
-    private static func hasAccessibilityPermission(prompt: Bool) -> Bool {
-        guard prompt else { return AXIsProcessTrusted() }
-
-        let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
-        return AXIsProcessTrustedWithOptions(options)
-    }
-
-    private static func loadHotKeyConfiguration(for action: CaptureShortcutAction) -> HotKeyConfiguration {
-        let decoder = JSONDecoder()
-        guard let data = UserDefaults.standard.data(forKey: action.userDefaultsKey),
-              let configuration = try? decoder.decode(HotKeyConfiguration.self, from: data),
-              HotKeyKey.isSupported(keyCode: configuration.keyCode),
-              !configuration.modifiers.isEmpty else {
-            return action.defaultConfiguration
-        }
-
-        if configuration == action.legacyDefaultConfiguration {
-            let migratedConfiguration = action.defaultConfiguration
-            let encoder = JSONEncoder()
-            if let migratedData = try? encoder.encode(migratedConfiguration) {
-                UserDefaults.standard.set(migratedData, forKey: action.userDefaultsKey)
-            }
-            return migratedConfiguration
-        }
-
-        return configuration
+    private func syncCaptureCoordinatorHotKeyHint() {
+        captureCoordinator.framedHotKeyHint = framedHotKeyDisplay
     }
 
     private func relaunchApplication() throws {
-        if let bundleURL = Bundle.main.bundleURL.pathExtension == "app" ? Bundle.main.bundleURL : nil {
+        if Bundle.main.bundleURL.pathExtension == "app" {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-            process.arguments = ["-n", bundleURL.path]
+            process.arguments = ["-n", Bundle.main.bundleURL.path]
             try process.run()
             return
         }

@@ -4,21 +4,28 @@ import SwiftUI
 @MainActor
 final class RecognizedTextWindowController: NSWindowController, NSWindowDelegate {
     private let onClose: () -> Void
-    private let recognizedText: String
+    private let result: VisionOCRResult
 
-    init(text: String, onClose: @escaping () -> Void) {
+    convenience init(text: String, onClose: @escaping () -> Void) {
+        self.init(
+            result: VisionOCRResult(indentedText: text, mergedParagraphText: text, barcodes: []),
+            onClose: onClose
+        )
+    }
+
+    init(result: VisionOCRResult, onClose: @escaping () -> Void) {
         self.onClose = onClose
-        self.recognizedText = text
+        self.result = result
 
         let panel = NSPanel(
-            contentRect: CGRect(x: 0, y: 0, width: 520, height: 400),
+            contentRect: CGRect(x: 0, y: 0, width: 620, height: 340),
             styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
 
         super.init(window: panel)
-        configureWindow(panel, text: text)
+        configureWindow(panel, result: result)
     }
 
     @available(*, unavailable)
@@ -27,8 +34,8 @@ final class RecognizedTextWindowController: NSWindowController, NSWindowDelegate
     }
 
     func windowWillClose(_ notification: Notification) {
-        if let parent = window?.parent {
-            parent.removeChildWindow(window!)
+        if let window, let parent = window.parent {
+            parent.removeChildWindow(window)
         }
         onClose()
     }
@@ -53,13 +60,15 @@ final class RecognizedTextWindowController: NSWindowController, NSWindowDelegate
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    private func configureWindow(_ window: NSPanel, text: String) {
+    private func configureWindow(_ window: NSPanel, result: VisionOCRResult) {
         window.delegate = self
         window.isReleasedWhenClosed = false
+        window.isOpaque = false
+        window.backgroundColor = .clear
         window.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1)
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         window.title = "提取到的文字"
-        window.contentMinSize = NSSize(width: 360, height: 280)
+        window.contentMinSize = NSSize(width: 420, height: 280)
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.titlebarSeparatorStyle = .none
@@ -68,13 +77,12 @@ final class RecognizedTextWindowController: NSWindowController, NSWindowDelegate
         window.standardWindowButton(.miniaturizeButton)?.isHidden = true
         window.standardWindowButton(.zoomButton)?.isHidden = true
 
-        window.contentView = NSHostingView(rootView: RecognizedTextView(text: text) { [weak self] in
-            self?.copyAllText()
+        let host = NSHostingView(rootView: RecognizedTextView(result: result) { copied in
+            ScreenshotEditorFileIO.copyTextToPasteboard(copied)
         }.ignoresSafeArea(.container, edges: .top))
+        host.wantsLayer = true
+        host.layer?.backgroundColor = .clear
+        window.contentView = AppPanelStyle.makeWindowGlassRootView(wrapping: host)
         ThemeManager.shared.applyTheme(to: window)
-    }
-
-    @objc private func copyAllText() {
-        ScreenshotEditorFileIO.copyTextToPasteboard(recognizedText)
     }
 }

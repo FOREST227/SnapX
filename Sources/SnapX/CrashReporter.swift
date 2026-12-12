@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import Foundation
 
 // MARK: - Public API
@@ -25,15 +26,36 @@ private let crashLogDirectory: URL = {
     return appSupport.appendingPathComponent("SnapX", isDirectory: true)
 }()
 
+private let exceptionLogPath = crashLogDirectory.appendingPathComponent("last_exception.log")
 private let crashLogPath: URL = crashLogDirectory.appendingPathComponent("last_crash.log")
 
 /// Raw C-string path used inside async-signal-safe handlers.
 /// Initialized once before signals are armed; read-only thereafter.
-/// nonisolated(unsafe) silences the concurrency checker — the value is
-/// effectively immutable after `install()` and signal handlers only read it.
 nonisolated(unsafe) private var crashLogCPath: UnsafeMutablePointer<CChar>?
 
-// MARK: - Signal handler (async-signal-safe)
+// MARK: - Fixed Stack Buffers for Signal Safety
+
+private struct SignalBacktraceBuffer {
+    typealias Row = (
+        UnsafeMutableRawPointer?, UnsafeMutableRawPointer?, UnsafeMutableRawPointer?, UnsafeMutableRawPointer?,
+        UnsafeMutableRawPointer?, UnsafeMutableRawPointer?, UnsafeMutableRawPointer?, UnsafeMutableRawPointer?,
+        UnsafeMutableRawPointer?, UnsafeMutableRawPointer?, UnsafeMutableRawPointer?, UnsafeMutableRawPointer?,
+        UnsafeMutableRawPointer?, UnsafeMutableRawPointer?, UnsafeMutableRawPointer?, UnsafeMutableRawPointer?
+    )
+    var rows: (Row, Row, Row, Row, Row, Row, Row, Row) = (
+        (nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil),
+        (nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil),
+        (nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil),
+        (nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil),
+        (nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil),
+        (nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil),
+        (nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil),
+        (nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+    )
+    static let capacity: Int32 = 128
+}
+
+// MARK: - Signal handler (strictly async-signal-safe, zero heap allocation)
 
 private func signalHandler(sig: Int32) {
     guard let cPath = crashLogCPath else { _exit(sig) }
@@ -48,14 +70,27 @@ private func signalHandler(sig: Int32) {
     }
 
     func writeInt(_ value: Int32) {
-        var n = value
-        if n < 0 { _ = write(fd, "-", 1); n = -n }
-        var digits: [UInt8] = []
-        if n == 0 { digits.append(0x30) }
-        while n > 0 { digits.append(UInt8(0x30 + n % 10)); n /= 10 }
-        for d in digits.reversed() {
-            var byte = d
-            _ = write(fd, &byte, 1)
+        var buffer: (
+            UInt8, UInt8, UInt8, UInt8, UInt8, UInt8,
+            UInt8, UInt8, UInt8, UInt8, UInt8, UInt8
+        ) = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+
+        withUnsafeMutableBytes(of: &buffer) { raw in
+            var index = raw.count
+            var magnitude: UInt32 = value < 0 ? UInt32(bitPattern: -(value + 1)) + 1 : UInt32(bitPattern: value)
+            repeat {
+                index -= 1
+                raw[index] = UInt8(0x30 + (magnitude % 10))
+                magnitude /= 10
+            } while magnitude > 0
+
+            if value < 0 {
+                index -= 1
+                raw[index] = 0x2D // '-'
+            }
+            if let base = raw.baseAddress {
+                _ = write(fd, base.advanced(by: index), raw.count - index)
+            }
         }
     }
 
@@ -75,18 +110,16 @@ private func signalHandler(sig: Int32) {
     writeStr(")\n\n")
 
     writeStr("Backtrace:\n")
-    var callStack = [UnsafeMutableRawPointer?](repeating: nil, count: 128)
-    let frameCount = backtrace(&callStack, Int32(callStack.count))
-    if frameCount > 0 {
-        if let symbols = backtrace_symbols(&callStack, frameCount) {
-            for i in 0 ..< Int(frameCount) {
-                if let sym = symbols[i] {
-                    let len = strlen(sym)
-                    _ = write(fd, sym, len)
-                    _ = write(fd, "\n", 1)
-                }
+    var stackBuffer = SignalBacktraceBuffer()
+    withUnsafeMutablePointer(to: &stackBuffer) { storagePtr in
+        storagePtr.withMemoryRebound(
+            to: Optional<UnsafeMutableRawPointer>.self,
+            capacity: Int(SignalBacktraceBuffer.capacity)
+        ) { framesPtr in
+            let frameCount = backtrace(framesPtr, SignalBacktraceBuffer.capacity)
+            if frameCount > 0 {
+                backtrace_symbols_fd(framesPtr, frameCount, fd)
             }
-            free(symbols)
         }
     }
 
@@ -113,7 +146,7 @@ private final class CrashReporter {
 
         NSSetUncaughtExceptionHandler { exception in
             let report = CrashReporter.buildExceptionReport(exception)
-            try? report.write(to: crashLogPath, atomically: true, encoding: .utf8)
+            try? report.write(to: exceptionLogPath, atomically: true, encoding: .utf8)
         }
 
         let signals: [Int32] = [SIGABRT, SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGTRAP]
@@ -123,18 +156,14 @@ private final class CrashReporter {
     }
 
     func checkAndPrompt() {
-        guard FileManager.default.fileExists(atPath: crashLogPath.path) else { return }
-
-        guard let content = try? String(contentsOf: crashLogPath, encoding: .utf8),
-              !content.isEmpty else {
-            cleanup()
-            return
-        }
+        let reports = [exceptionLogPath, crashLogPath].compactMap { try? String(contentsOf: $0, encoding: .utf8) }
+        let content = reports.joined(separator: "\n")
+        guard !content.isEmpty else { return }
 
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "SnapX \u{4E0A}\u{6B21}\u{5F02}\u{5E38}\u{9000}\u{51FA}"
-        alert.informativeText = "检测到上次运行时发生了崩溃，是否将崩溃日志保存到\u{300C}下载\u{300D}文件夹？"
+        alert.messageText = "SnapX 上次异常退出"
+        alert.informativeText = "检测到上次运行时发生了崩溃，是否将崩溃日志保存到「下载」文件夹？"
         alert.addButton(withTitle: "保存日志")
         alert.addButton(withTitle: "忽略")
 
@@ -180,6 +209,7 @@ private final class CrashReporter {
     }
 
     private func cleanup() {
+        try? FileManager.default.removeItem(at: exceptionLogPath)
         try? FileManager.default.removeItem(at: crashLogPath)
     }
 
@@ -197,17 +227,8 @@ private final class CrashReporter {
         lines.append("=== SnapX Crash Report ===")
         lines.append("Date: \(ISO8601DateFormatter().string(from: Date()))")
         lines.append("Exception: \(exception.name.rawValue)")
-        lines.append("Reason: \(exception.reason ?? "unknown")")
-        lines.append("")
-        lines.append("User Info:")
-        if let userInfo = exception.userInfo {
-            for (key, value) in userInfo {
-                lines.append("  \(key): \(value)")
-            }
-        } else {
-            lines.append("  (none)")
-        }
-        lines.append("")
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "development"
+        lines.append("Build: \(build)")
         lines.append("Call Stack:")
         for symbol in exception.callStackSymbols {
             lines.append("  \(symbol)")

@@ -13,9 +13,12 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
 
         configureStatusItem()
         configurePopover()
-        NotificationCenter.default.addObserver(self, selector: #selector(applyPopoverTheme),
-            name: ThemeManager.themeChangedNotification, object: nil)
-
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(applyPopoverTheme),
+            name: ThemeManager.themeChangedNotification,
+            object: nil
+        )
 
         appState.dismissStatusPanel = { [weak self] in
             self?.closePopover()
@@ -54,9 +57,6 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
         button.toolTip = "SnapX"
     }
 
-    /// Template glyph matching the app icon: four viewfinder corner brackets
-    /// around an X. Drawn rather than an SF Symbol so the status item is
-    /// recognizable among other camera/viewfinder icons.
     private static func makeStatusIcon() -> NSImage {
         NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
             NSColor.black.setStroke()
@@ -92,13 +92,15 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
         popover.behavior = .transient
         popover.animates = true
         popover.delegate = self
-        popover.contentSize = CGSize(width: AppPanelStyle.width, height: 430)
+        popover.contentSize = CGSize(width: AppPanelStyle.width, height: 420)
         applyPopoverTheme()
     }
 
     private func ensurePopoverContentViewController() {
         guard popover.contentViewController == nil else { return }
         let hostingController = NSHostingController(rootView: MenuBarContentView(appState: appState, animatesEntrance: true))
+        hostingController.view.wantsLayer = true
+        hostingController.view.layer?.backgroundColor = .clear
         popover.contentViewController = hostingController
     }
 
@@ -112,6 +114,13 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
 
         ensurePopoverContentViewController()
         appState.refreshPermissionStates()
+        if let contentView = popover.contentViewController?.view {
+            contentView.layoutSubtreeIfNeeded()
+            let fitting = contentView.fittingSize
+            if fitting.width > 0, fitting.height > 0 {
+                popover.contentSize = fitting
+            }
+        }
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         applyPopoverTheme()
         popover.contentViewController?.view.window?.makeKey()
