@@ -4,6 +4,32 @@ import Carbon.HIToolbox
 import SwiftUI
 import Vision
 
+enum EditorShortcut: Equatable {
+    case close, copy, pin, undo, redo, tool(ScreenshotEditorTool), consume
+
+    /// A text client owns all keys during composition. Swallow a blocked action instead of
+    /// letting AppKit forward it to the default button or replaying it when a drag finishes.
+    static func resolve(_ event: NSEvent, editingText: Bool, pointerBusy: Bool) -> Self? {
+        guard !editingText else { return nil }
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.capsLock, .numericPad])
+        let code = event.keyCode
+        if flags.isEmpty, code == UInt16(kVK_Escape) { return .close }
+        if flags == .command, code == UInt16(kVK_ANSI_Z) { return pointerBusy ? .consume : .undo }
+        if (flags == .command && code == UInt16(kVK_ANSI_Y)) ||
+            (flags == [.command, .shift] && code == UInt16(kVK_ANSI_Z)) {
+            return pointerBusy ? .consume : .redo
+        }
+        guard flags.isEmpty else { return nil }
+        let blocked = pointerBusy || event.isARepeat
+        if code == UInt16(kVK_Return) || code == UInt16(kVK_ANSI_KeypadEnter) { return blocked ? .consume : .copy }
+        if code == UInt16(kVK_ANSI_P) { return blocked ? .consume : .pin }
+        if let tool = ScreenshotEditorTool.allCases.first(where: { $0.shortcutKey == event.charactersIgnoringModifiers }) {
+            return blocked ? .consume : .tool(tool)
+        }
+        return nil
+    }
+}
+
 @MainActor
 final class ScreenshotEditorWindowController: NSWindowController, NSWindowDelegate {
     private let viewModel: ScreenshotEditorViewModel
@@ -16,11 +42,13 @@ final class ScreenshotEditorWindowController: NSWindowController, NSWindowDelega
     private let layout: ScreenshotEditorLayout
     private var keyMonitor: Any?
     private var extractionTask: Task<Void, Never>?
+    private var isFinishing = false
 
     init(
         image: NSImage,
         sourceRect: CGRect?,
         cropInfo: ScreenshotEditorCropInfo? = nil,
+        quickCopyResult: QuickAccessCopyResult? = nil,
         existingWindow: NSWindow? = nil,
         textPasteboard: NSPasteboard = AppResources.clipboard,
         onPin: @escaping (NSImage) -> Void,
@@ -29,7 +57,7 @@ final class ScreenshotEditorWindowController: NSWindowController, NSWindowDelega
         onSave: ((NSImage) -> Void)? = nil,
         onClose: @escaping () -> Void
     ) {
-        viewModel = ScreenshotEditorViewModel(image: image, cropInfo: cropInfo)
+        viewModel = ScreenshotEditorViewModel(image: image, cropInfo: cropInfo, quickCopyResult: quickCopyResult)
         self.onPin = onPin
         self.onPinInPlace = onPinInPlace
         self.onCopy = onCopy
@@ -56,8 +84,14 @@ final class ScreenshotEditorWindowController: NSWindowController, NSWindowDelega
     }
 
     override func close() {
+        isFinishing = true
         cancelTextExtraction()
         super.close()
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        // AppKit can transfer focus without delivering mouseUp to a dragged text label.
+        viewModel.cancelInteraction()
     }
 
     private func cancelTextExtraction() {
@@ -107,7 +141,7 @@ final class ScreenshotEditorWindowController: NSWindowController, NSWindowDelega
         let surface = NSImageView(frame: CGRect(origin: .zero, size: layout.screenSize))
         surface.image = viewModel.cropInfo?.fullScreenImage
         surface.imageScaling = .scaleAxesIndependently
-        let hostingView = ScreenshotEditorHostingView(rootView: rootView)
+        let hostingView = CaptureActionHostingView(rootView: rootView)
         hostingView.frame = surface.bounds
         hostingView.autoresizingMask = [.width, .height]
         surface.addSubview(hostingView)
@@ -122,51 +156,25 @@ final class ScreenshotEditorWindowController: NSWindowController, NSWindowDelega
 
             // NSTextView and the input method own all keys while typing, including
             // candidate numbers, Escape, Return, and text undo/redo.
-            if self.viewModel.hasActiveTextDraft { return event }
-
-            if event.keyCode == UInt16(kVK_Escape) {
-                if self.viewModel.isColorPalettePresented {
-                    self.viewModel.isColorPalettePresented = false
-                } else {
-                    self.close()
-                }
-                return nil
+            guard !self.isFinishing, let command = EditorShortcut.resolve(
+                event, editingText: self.viewModel.hasActiveTextDraft,
+                pointerBusy: self.viewModel.pointerInteraction != nil || NSEvent.pressedMouseButtons & 1 != 0
+            ) else { return event }
+            switch command {
+            case .close: self.close()
+            case .copy: self.completeEditing()
+            case .pin: self.pinImage()
+            case .undo: self.viewModel.undoLastAnnotation()
+            case .redo: self.viewModel.redoLastAnnotation()
+            case .tool(let tool): self.viewModel.selectTool(tool)
+            case .consume: break
             }
-
-            if event.keyCode == UInt16(kVK_Return) {
-                self.completeEditing()
-                return nil
-            }
-
-            let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
-            let isUndo = flags == [.command] && event.keyCode == UInt16(kVK_ANSI_Z)
-            let isRedo = (flags == [.command] && event.keyCode == UInt16(kVK_ANSI_Y))
-                || (flags == [.command, .shift] && event.keyCode == UInt16(kVK_ANSI_Z))
-            if isUndo || isRedo {
-                if isUndo {
-                    self.viewModel.undoLastAnnotation()
-                } else {
-                    self.viewModel.redoLastAnnotation()
-                }
-                return nil
-            }
-
-            if flags.isEmpty, event.keyCode == UInt16(kVK_ANSI_P) {
-                self.pinImage()
-                return nil
-            }
-
-            if let character = event.charactersIgnoringModifiers,
-               let tool = ScreenshotEditorTool.allCases.first(where: { $0.shortcutKey == character }) {
-                self.viewModel.activeTool = tool
-                return nil
-            }
-
-            return event
+            return nil
         }
     }
 
     private func checkedOutput() -> NSImage? {
+        guard !isFinishing, viewModel.pointerInteraction == nil, !viewModel.hasActiveTextDraft else { return nil }
         do { return try viewModel.renderedImage() }
         catch {
             viewModel.showToast("标注合成失败，未输出图片。请重试。", kind: .warning)
@@ -189,6 +197,7 @@ final class ScreenshotEditorWindowController: NSWindowController, NSWindowDelega
             viewModel.showToast("复制失败，请重试", kind: .warning)
             return
         }
+        isFinishing = true
         let localRect = viewModel.editorCropRect == .zero ? layout.imageRect : viewModel.editorCropRect
         let cocoaGlobalImageRect = ScreenGeometry.cocoaGlobalRect(
             fromScreenLocalFlippedRect: localRect,
@@ -210,8 +219,7 @@ final class ScreenshotEditorWindowController: NSWindowController, NSWindowDelega
             return
         }
         NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.12
-            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            AppMotion.Phase.exit.apply(to: ctx)
             window.animator().alphaValue = 0
         }, completionHandler: { [weak self] in
             Task { @MainActor [weak self] in
@@ -279,14 +287,15 @@ final class ScreenshotEditorWindowController: NSWindowController, NSWindowDelega
         }
         guard viewModel.revision == revision else { return }
         let verdict = OutputCoordinator.shared.finish(job, on: textPasteboard)
-        guard verdict != .discard else { return }
-        guard verdict == .mayWrite, PasteboardHelper.copyText(result.primaryClipboardText, to: textPasteboard) else {
-            viewModel.showToast("剪贴板未改动，请手动复制")
-            RecognizedTextPresenter.present(result: result, parentWindow: window)
-            return
+        guard let status = RecognizedTextPresenter.automaticCopyStatus(for: result, verdict: verdict, write: {
+            PasteboardHelper.copyText($0, to: textPasteboard)
+        }) else { return }
+        switch status {
+        case .ready: viewModel.showToast("剪贴板已变化，请手动复制", kind: .warning)
+        case .failed: viewModel.showToast("未能复制，请在提字窗口重试", kind: .warning)
+        case .copied: viewModel.showToast(result.indentedText.isEmpty ? "码值已复制到剪贴板" : "文字已复制到剪贴板")
         }
-        viewModel.showToast(result.barcodes.isEmpty ? "文字已复制到剪贴板" : "已识别文字与二维码")
-        RecognizedTextPresenter.present(result: result, parentWindow: window)
+        RecognizedTextPresenter.present(result: result, parentWindow: window, initialCopyStatus: status)
     }
 
     private static func makeLayout(for imageSize: CGSize, sourceRect: CGRect?) -> ScreenshotEditorLayout {
@@ -302,10 +311,6 @@ final class ScreenshotEditorWindowController: NSWindowController, NSWindowDelega
         let screenFrame = targetScreen?.frame ?? fallback
         let visibleFrame = targetScreen?.visibleFrame ?? screenFrame
         let outerMargin: CGFloat = 8
-        let toolbarWidth: CGFloat = min(ScreenshotEditorToolbarMetrics.contentWidth, visibleFrame.width - 24)
-        let toolbarHeight: CGFloat = ScreenshotEditorToolbarMetrics.height
-        let toolbarSpacing: CGFloat = 14
-
         let imageGlobalRect: CGRect
         let displayScale: CGFloat
 
@@ -332,21 +337,17 @@ final class ScreenshotEditorWindowController: NSWindowController, NSWindowDelega
             displayScale = displayImageSize.width / max(imageSize.width, 1)
         }
 
-        let toolbarGlobalRect = resolvedToolbarGlobalRect(
-            imageRect: imageGlobalRect,
-            visibleFrame: visibleFrame,
-            toolbarWidth: toolbarWidth,
-            toolbarHeight: toolbarHeight,
-            spacing: toolbarSpacing,
-            margin: outerMargin
-        )
-
+        let visible = ScreenGeometry.screenLocalFlippedRect(fromCocoaGlobalRect: visibleFrame, in: screenFrame)
+        let image = ScreenGeometry.screenLocalFlippedRect(fromCocoaGlobalRect: imageGlobalRect, in: screenFrame)
+        // Prefer below selection when full outer-track sub-capsule fits without clipping behind Dock.
+        let toolbar = ScreenshotEditorLayout.mainRow(for: image, in: visible.insetBy(dx: outerMargin, dy: outerMargin))
         return ScreenshotEditorLayout(
             screenFrame: screenFrame,
             screenSize: screenFrame.size,
-            imageRect: ScreenGeometry.screenLocalFlippedRect(fromCocoaGlobalRect: imageGlobalRect, in: screenFrame),
-            toolbarRect: ScreenGeometry.screenLocalFlippedRect(fromCocoaGlobalRect: toolbarGlobalRect, in: screenFrame),
-            displayScale: max(displayScale, 0.01)
+            imageRect: image,
+            toolbarRect: toolbar,
+            displayScale: max(displayScale, 0.01),
+            visibleRect: visible
         )
     }
 
@@ -368,55 +369,14 @@ final class ScreenshotEditorWindowController: NSWindowController, NSWindowDelega
         ).integral
     }
 
-    private static func resolvedToolbarGlobalRect(
-        imageRect: CGRect,
-        visibleFrame: CGRect,
-        toolbarWidth: CGFloat,
-        toolbarHeight: CGFloat,
-        spacing: CGFloat,
-        margin: CGFloat
-    ) -> CGRect {
-        let x = clampedAxis(
-            imageRect.midX - (toolbarWidth / 2),
-            minBound: visibleFrame.minX + margin,
-            maxBound: visibleFrame.maxX - toolbarWidth - margin
-        )
-
-        let belowY = imageRect.minY - toolbarHeight - spacing
-        let outerSubReserve = ScreenshotEditorToolbarMetrics.maxOuterSubBubbleHeight
-        // Prefer below selection when full outer-track sub-capsule fits without clipping behind Dock
-        if belowY - outerSubReserve >= visibleFrame.minY + margin {
-            return CGRect(x: x, y: belowY, width: toolbarWidth, height: toolbarHeight).integral
-        }
-
-        let aboveY = imageRect.maxY + spacing
-        if aboveY + toolbarHeight + outerSubReserve <= visibleFrame.maxY - margin {
-            return CGRect(x: x, y: aboveY, width: toolbarWidth, height: toolbarHeight).integral
-        }
-
-        if belowY >= visibleFrame.minY + margin {
-            return CGRect(x: x, y: belowY, width: toolbarWidth, height: toolbarHeight).integral
-        }
-
-        if aboveY + toolbarHeight <= visibleFrame.maxY - margin {
-            return CGRect(x: x, y: aboveY, width: toolbarWidth, height: toolbarHeight).integral
-        }
-
-        let fallbackY = clampedAxis(
-            visibleFrame.minY + margin,
-            minBound: visibleFrame.minY + margin,
-            maxBound: visibleFrame.maxY - toolbarHeight - margin
-        )
-        return CGRect(x: x, y: fallbackY, width: toolbarWidth, height: toolbarHeight).integral
-    }
-
     private static func clampedAxis(_ value: CGFloat, minBound: CGFloat, maxBound: CGFloat) -> CGFloat {
         let resolvedMaxBound = max(minBound, maxBound)
         return min(max(value, minBound), resolvedMaxBound)
     }
 }
 
-private final class ScreenshotEditorHostingView<Content: View>: NSHostingView<Content> {
+/// The first click acts immediately even when an editor or a nonactivating card is in the background.
+final class CaptureActionHostingView<Content: View>: NSHostingView<Content> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
@@ -431,4 +391,5 @@ struct ScreenshotEditorLayout {
     let imageRect: CGRect
     let toolbarRect: CGRect
     let displayScale: CGFloat
+    var visibleRect: CGRect? = nil
 }

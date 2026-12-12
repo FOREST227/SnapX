@@ -32,34 +32,20 @@ struct SelectionFrameChromeView: View {
         ZStack {
             // Inner high-contrast hairline so selection edges stay legible over bright/matching backgrounds
             RoundedRectangle(cornerRadius: max(1, SelectionChromeStyle.frameCornerRadius - 1), style: .continuous)
-                .strokeBorder(Color.white.opacity(0.60), lineWidth: 1)
+                .strokeBorder(Color(nsColor: SelectionChromeStyle.innerContrastNSColor), lineWidth: 1)
                 .padding(1)
 
             RoundedRectangle(cornerRadius: SelectionChromeStyle.frameCornerRadius, style: .continuous)
                 .stroke(borderColor, lineWidth: SelectionChromeStyle.frameLineWidth)
 
             // Tactile rounded L-corner brackets protruding slightly outside the 4 corners (matches fusion_01)
-            Path { path in
-                let out: CGFloat = 1.5
-                let minX = -out
-                let minY = -out
-                let maxX = size.width + out
-                let maxY = size.height + out
-                let arm = min(SelectionChromeStyle.cornerBracketLength, min(size.width, size.height) * 0.35)
-                guard arm >= 4 else { return }
-                path.move(to: CGPoint(x: minX, y: minY + arm)); path.addLine(to: CGPoint(x: minX, y: minY)); path.addLine(to: CGPoint(x: minX + arm, y: minY))
-                path.move(to: CGPoint(x: maxX - arm, y: minY)); path.addLine(to: CGPoint(x: maxX, y: minY)); path.addLine(to: CGPoint(x: maxX, y: minY + arm))
-                path.move(to: CGPoint(x: minX, y: maxY - arm)); path.addLine(to: CGPoint(x: minX, y: maxY)); path.addLine(to: CGPoint(x: minX + arm, y: maxY))
-                path.move(to: CGPoint(x: maxX - arm, y: maxY)); path.addLine(to: CGPoint(x: maxX, y: maxY)); path.addLine(to: CGPoint(x: maxX, y: maxY - arm))
+            if let brackets = SelectionChromeStyle.brackets(in: CGRect(origin: .zero, size: size)) {
+                let path = Path(brackets)
+                let width = SelectionChromeStyle.cornerBracketWidth
+                path.stroke(Color(nsColor: SelectionChromeStyle.innerContrastNSColor),
+                            style: StrokeStyle(lineWidth: width + 2, lineCap: .round, lineJoin: .round))
+                path.stroke(.white, style: StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round))
             }
-            .stroke(
-                borderColor,
-                style: StrokeStyle(
-                    lineWidth: SelectionChromeStyle.cornerBracketWidth,
-                    lineCap: .round,
-                    lineJoin: .round
-                )
-            )
         }
         .frame(width: size.width, height: size.height)
     }
@@ -131,6 +117,44 @@ struct MosaicMaskView: View {
 
 // MARK: - Toast
 
+/// Feedback belongs to the display, even when the captured image is only 8 × 8 pt.
+struct EditorToastLayout: Layout {
+    let bounds: CGRect
+    let image: CGRect
+    let dock: CGRect
+    let readout: CGRect?
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        proposal.replacingUnspecifiedDimensions(by: CGSize(width: bounds.maxX, height: bounds.maxY))
+    }
+
+    func placeSubviews(in area: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let toast = subviews.first else { return }
+        let proposal = ProposedViewSize(width: min(360, bounds.width), height: nil)
+        let box = frame(for: toast.sizeThatFits(proposal))
+        toast.place(at: CGPoint(x: area.minX + box.minX, y: area.minY + box.minY),
+                    anchor: .topLeading, proposal: proposal)
+    }
+
+    func frame(for size: CGSize) -> CGRect {
+        let width = min(bounds.width, size.width)
+        let height = min(bounds.height, size.height)
+        let x = min(bounds.maxX - width, max(bounds.minX, image.midX - width / 2))
+        let obstructions = [dock, readout].compactMap { $0 }
+        var positions = [image.minY + 12, bounds.minY, bounds.maxY - height]
+        for rect in obstructions {
+            positions += [rect.minY - height - 10, rect.maxY + 10]
+        }
+        let candidates = positions.map { y in
+            CGRect(x: x, y: max(bounds.minY, min(y, bounds.maxY - height)), width: width, height: height)
+        }
+        // On an unusually short screen, yielding the meter is preferable to covering a button.
+        return candidates.first { box in
+            !obstructions.contains { $0.insetBy(dx: -6, dy: -6).intersects(box) }
+        } ?? candidates.first { !dock.intersects($0) } ?? candidates[0]
+    }
+}
+
 struct ToastView: View {
     let message: String
     var kind: ToastKind = .success
@@ -144,6 +168,7 @@ struct ToastView: View {
             Text(message)
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(.white)
+                .lineLimit(3)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, 16)
@@ -151,13 +176,16 @@ struct ToastView: View {
         .frame(maxWidth: 360)
         .background(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color.black.opacity(0.78))
+                .fill(Color(white: 0.09))
         )
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .stroke(Color.white.opacity(0.12), lineWidth: 1)
         )
         .shadow(color: .black.opacity(0.25), radius: 12, x: 0, y: 4)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(message)
+        .accessibilityIdentifier("SnapX.editor.feedback")
         .allowsHitTesting(false)
     }
 }
@@ -188,7 +216,7 @@ struct ToolShortcutsOverlay: View {
         .padding(16)
         .background(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color.black.opacity(0.72))
+                .fill(AppPanelStyle.hudSolidColor)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)

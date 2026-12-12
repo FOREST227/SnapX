@@ -52,7 +52,7 @@ enum ScreenshotEditorRenderer {
         drawHighlights(annotations, in: context, size: size)
         drawVectors(annotations, in: context, size: size)
         guard let output = context.makeImage() else { throw RenderError.imageUnavailable }
-        return NSImage(cgImage: output, size: size)
+        return NSImage.screenshotCrop(output, pointSize: size)
     }
 
     static func makePixelatedPreviewImage(for image: NSImage) -> NSImage? {
@@ -60,7 +60,7 @@ enum ScreenshotEditorRenderer {
               let pixelatedCGImage = makePixelatedCGImage(for: cgImage) else {
             return nil
         }
-        return NSImage(cgImage: pixelatedCGImage, size: image.size)
+        return NSImage.screenshotCrop(pixelatedCGImage, pointSize: image.size)
     }
 
     private static func makePixelatedCGImage(for cgImage: CGImage) -> CGImage? {
@@ -227,36 +227,5 @@ enum ScreenshotEditorRenderer {
                 label.draw(in: labelRect)
             }
         }
-    }
-}
-
-extension NSImage {
-    var cgImageRepresentation: CGImage? {
-        var proposedRect = CGRect(origin: .zero, size: size)
-        if let cgImage = cgImage(forProposedRect: &proposedRect, context: nil, hints: nil) {
-            return cgImage
-        }
-
-        guard !representations.isEmpty,
-              let tiffRepresentation,
-              let bitmap = NSBitmapImageRep(data: tiffRepresentation) else {
-            return nil
-        }
-
-        return bitmap.cgImage
-    }
-
-    var pngRepresentation: Data? {
-        if let cgImage = cgImageRepresentation, let data = cgImage.pngData() {
-            return data
-        }
-
-        guard !representations.isEmpty,
-              let tiffRepresentation,
-              let bitmap = NSBitmapImageRep(data: tiffRepresentation) else {
-            return nil
-        }
-
-        return bitmap.representation(using: .png, properties: [:])
     }
 }

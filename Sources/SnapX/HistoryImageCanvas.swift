@@ -48,17 +48,17 @@ struct ZoomableImageViewer: NSViewRepresentable {
 
 struct HistoryImageViewer: View {
     let item: HistoryItem
-    @ObservedObject var zoom: ImageZoomState
+    let zoom: ImageZoomState
     var pinnedMode = false
 
     var body: some View {
-        ZoomableImageViewer(
-            image: item.image,
-            imageID: item.id,
-            pixelSize: item.pixelSize,
-            zoom: zoom,
-            pinnedMode: pinnedMode
-        )
+        if let image = item.original {
+            ZoomableImageViewer(image: image, imageID: item.id, pixelSize: item.pixelSize,
+                                zoom: zoom, pinnedMode: pinnedMode)
+        } else {
+            ContentUnavailableView("原图不可用", systemImage: "photo.badge.exclamationmark",
+                                   description: Text("无法读取这张截图，其他历史记录不受影响。"))
+        }
     }
 }
 
@@ -134,7 +134,23 @@ final class ZoomableImageCanvas: NSView {
         updateViewport()
     }
 
+    private var changingPinRim = false
+
+    /// A rim change resizes the AppKit window and the SwiftUI padding in separate passes.
+    /// Only the final content size is a real viewport. Fitting the intermediate size would
+    /// permanently increase the minimum zoom and clamp the user's pan before layout settles.
+    func withPinnedRimChange(_ change: () -> Void) {
+        guard pinnedMode, !changingPinRim else { change(); return }
+        changingPinRim = true
+        defer {
+            changingPinRim = false
+            updateViewport()
+        }
+        change()
+    }
+
     private func updateViewport() {
+        guard !changingPinRim else { return }
         if pinnedMode {
             // Layout passes and viewport resizing must not silently recenter a pin.
             let next = max(scale, fitScale)
@@ -213,13 +229,9 @@ final class ZoomableImageCanvas: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let isDark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
         if pinnedMode {
             NSColor.windowBackgroundColor.setFill()
             bounds.fill()
-        } else {
-            (isDark ? NSColor.black.withAlphaComponent(0.14) : NSColor.white.withAlphaComponent(0.18)).setFill()
-            bounds.fill(using: .sourceOver)
         }
         guard let image else { return }
         let rect = imageRect
@@ -230,16 +242,13 @@ final class ZoomableImageCanvas: NSView {
         if pinnedMode {
             NSColor.controlBackgroundColor.setFill()
             rect.fill()
+        } else if fitted && min(rect.width, rect.height) > 48 {
+            // Only round the fitted preview. Actual pixels and zoomed edges stay fully visible.
+            NSBezierPath(roundedRect: rect, xRadius: 12, yRadius: 12).addClip()
         }
         NSGraphicsContext.current?.imageInterpolation = !pinnedMode && scale >= 1 ? .none : .high
         image.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1)
         NSGraphicsContext.restoreGraphicsState()
-        if !pinnedMode {
-            (isDark ? NSColor.white.withAlphaComponent(0.28) : NSColor.white.withAlphaComponent(0.75)).setStroke()
-            let border = NSBezierPath(roundedRect: rect, xRadius: 5, yRadius: 5)
-            border.lineWidth = 1.1
-            border.stroke()
-        }
     }
 
     override func scrollWheel(with event: NSEvent) {

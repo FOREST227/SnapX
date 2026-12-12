@@ -14,11 +14,12 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             )
             .ignoresSafeArea(.container, edges: .top)
         )
+        hostingView.sizingOptions = [.minSize]
         hostingView.wantsLayer = true
         hostingView.layer?.backgroundColor = .clear
 
         let window = NSWindow(
-            contentRect: CGRect(x: 0, y: 0, width: AppPanelStyle.settingsIdealWidth, height: AppPanelStyle.settingsIdealHeight),
+            contentRect: CGRect(origin: .zero, size: PrismPaneLayout.settings.preferred),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
@@ -26,17 +27,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
         super.init(window: window)
 
-        window.title = "SnapX 设置"
-        window.titleVisibility = .hidden
-        window.titlebarAppearsTransparent = true
-        window.titlebarSeparatorStyle = .none
-        window.isOpaque = false
-        window.backgroundColor = .clear
-        window.isReleasedWhenClosed = false
-        window.contentMinSize = CGSize(width: AppPanelStyle.width, height: 420)
-        window.contentMaxSize = CGSize(width: 780, height: CGFloat.greatestFiniteMagnitude)
-        window.center()
-        window.contentView = AppPanelStyle.makeWindowGlassRootView(wrapping: hostingView)
+        // Only the navigation surface supplies glass. Keep the scrolling body opaque.
+        PrismPaneLayout.settings.configure(window, title: "SnapX 设置", content: hostingView)
         window.delegate = self
         window.setFrameAutosaveName("SnapXSettingsWindowV4")
     }
@@ -47,11 +39,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func present() {
-        if let window {
-            let currentWidth = max(window.contentView?.bounds.width ?? AppPanelStyle.settingsIdealWidth, AppPanelStyle.settingsIdealWidth)
-            let currentHeight = max(window.contentView?.bounds.height ?? AppPanelStyle.settingsIdealHeight, 460)
-            window.setContentSize(CGSize(width: currentWidth, height: currentHeight))
-        }
+        // Keep the size the user chose, including the one-column layout.
         showWindow(nil)
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)

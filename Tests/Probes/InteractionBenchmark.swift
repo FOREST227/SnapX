@@ -58,8 +58,8 @@ import SnapXCore
         }
         let frozen=source.makeImage()!
         let loupe=OpticalLoupeView(frame:.zero)
-        let output=bitmap(328,336)
-        output.translateBy(x:0,y:336)
+        let output = bitmap(Int(loupe.bounds.width) * 2, Int(loupe.bounds.height) * 2)
+        output.translateBy(x: 0, y: CGFloat(output.height))
         output.scaleBy(x:2,y:-2)
         let graphics=NSGraphicsContext(cgContext:output,flipped:true)
         func sample(_ i:Int) {
@@ -82,7 +82,11 @@ import SnapXCore
         var grid:[String]=[]
         for row in 1...5 {
             for col in 1...5 {
-                let o=(2*(3+row*16+8))*output.bytesPerRow+2*(26+col*16+8)*4
+                let lens = OpticalLoupeView.lensRect
+                let cell = Int(lens.width) / OpticalLoupeView.gridCount
+                let y = Int(lens.minY) + row * cell + cell / 2
+                let x = Int(lens.minX) + col * cell + cell / 2
+                let o = 2 * y * output.bytesPerRow + 2 * x * 4
                 grid.append("\(raw[o]).\(raw[o+1]).\(raw[o+2])")
             }
         }

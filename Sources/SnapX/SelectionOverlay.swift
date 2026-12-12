@@ -134,6 +134,8 @@ final class SelectionOverlayCanvasView: NSView {
     private let loupeView = OpticalLoupeView(frame: .zero)
     private let captureHandler: (ScreenshotCaptureRequest) -> Void
     private let cancelHandler: () -> Void
+    private let pointerState: () -> (location: CGPoint, buttons: Int)
+    private var hasFinished = false
 
     private var bypassSnapping = false
     private var isSpaceHeld = false
@@ -166,11 +168,15 @@ final class SelectionOverlayCanvasView: NSView {
         isEdgeSnappingEnabled: Bool = false,
         edgeSnappingRange: CGFloat = CGFloat(EdgeSnapRange.defaultValue),
         isOpticalLoupeEnabled: Bool = true,
+        pointerState: @escaping () -> (location: CGPoint, buttons: Int) = {
+            (NSEvent.mouseLocation, NSEvent.pressedMouseButtons)
+        },
         captureHandler: @escaping (ScreenshotCaptureRequest) -> Void,
         cancelHandler: @escaping () -> Void
     ) {
         self.screen = screen
         self.mode = mode
+        self.pointerState = pointerState
         self.isEdgeSnappingEnabled = isEdgeSnappingEnabled && (mode == .framed || mode == .ocr)
         self.edgeSnappingRange = CGFloat(EdgeSnapRange.normalized(Double(edgeSnappingRange)))
         self.frozenImage = frozenImage
@@ -208,7 +214,18 @@ final class SelectionOverlayCanvasView: NSView {
 
         super.init(frame: frameRect)
         wantsLayer = true
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityLabel(mode.instructionTitle)
+        backdropView.setAccessibilityElement(false)
         addSubview(backdropView)
+        // A separate action keeps the meter and loupe accessible as siblings.
+        let confirmation = ConfirmationButton(frame: bounds)
+        confirmation.autoresizingMask = [.width, .height]
+        confirmation.setAccessibilityElement(true)
+        confirmation.setAccessibilityRole(.button)
+        confirmation.setAccessibilityHelp("按回车确认当前高亮目标，按 Esc 取消")
+        addSubview(confirmation)
         chromeController.attach(to: self)
         loupeView.layer?.zPosition = 2
         addSubview(loupeView)
@@ -232,6 +249,7 @@ final class SelectionOverlayCanvasView: NSView {
     }
 
     func tearDown() {
+        hasFinished = true
         stopEdgeAnalysis()
         frozenImage = nil
         loupeView.clearSample()
@@ -240,6 +258,7 @@ final class SelectionOverlayCanvasView: NSView {
     }
 
     func freeze(_ image: CGImage) {
+        hasFinished = true
         stopEdgeAnalysis()
         frozenImage = image
         backdropView.image = NSImage(cgImage: image, size: bounds.size)
@@ -297,6 +316,7 @@ final class SelectionOverlayCanvasView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        guard !hasFinished else { return }
         let point = clampedPoint(for: event)
         switch mode {
         case .framed, .ocr:
@@ -315,6 +335,7 @@ final class SelectionOverlayCanvasView: NSView {
             pressTarget = highlightedTarget
 
         case .display:
+            dragStartPoint = point
             isPointerInsideScreen = true
             updateChrome()
         }
@@ -356,6 +377,10 @@ final class SelectionOverlayCanvasView: NSView {
     }
 
     override func mouseMoved(with event: NSEvent) {
+        guard !hasFinished else { return }
+        // Enter can arrive during another screen's drag, before it is safe to
+        // change the key window. Retry on the first ordinary move after release.
+        if window?.isKeyWindow == false { focusPointerScreen() }
         let nextBypass = event.modifierFlags.contains(.option)
         let bypassChanged = bypassSnapping != nextBypass
         bypassSnapping = nextBypass
@@ -380,6 +405,7 @@ final class SelectionOverlayCanvasView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        guard !hasFinished, dragStartPoint != nil else { return }
         let point = clampedPoint(for: event)
 
         switch mode {
@@ -405,6 +431,7 @@ final class SelectionOverlayCanvasView: NSView {
 
             defer {
                 dragStartPoint = nil
+                pressTarget = nil
                 if !isPointerInsideScreen && liveAnalysisStarted { stopEdgeAnalysis() }
                 dragCurrentPoint = nil
                 isAreaSelectionActive = false
@@ -430,15 +457,20 @@ final class SelectionOverlayCanvasView: NSView {
                 NSSound.beep()
                 return
             }
-            captureHandler(highlightedTarget.captureRequest)
+            submit(highlightedTarget.captureRequest)
 
         case .display:
+            dragStartPoint = nil
+            guard bounds.contains(event.locationInWindow) else {
+                refreshHoverState()
+                return
+            }
             isPointerInsideScreen = true
-            guard let displaySelection = targetResolver.makeScreenSelection(with: CGRect(origin: .zero, size: screen.frame.size)) else {
+            guard let request = displayRequest else {
                 cancelHandler()
                 return
             }
-            captureHandler(.display(displaySelection))
+            submit(request)
         }
     }
 
@@ -449,16 +481,116 @@ final class SelectionOverlayCanvasView: NSView {
         updateChrome()
     }
 
+    static func isSampleKey(_ code: UInt16, modifiers: NSEvent.ModifierFlags) -> Bool {
+        code == UInt16(kVK_ANSI_C) && shortcutModifiers(modifiers).subtracting(.shift).isEmpty
+    }
+
+    private nonisolated static func shortcutModifiers(_ flags: NSEvent.ModifierFlags) -> NSEvent.ModifierFlags {
+        flags.intersection(.deviceIndependentFlagsMask).subtracting([.capsLock, .numericPad])
+    }
+
+    nonisolated static func isCancellationKey(_ code: UInt16, modifiers: NSEvent.ModifierFlags) -> Bool {
+        code == UInt16(kVK_Escape) && shortcutModifiers(modifiers).isEmpty
+    }
+
+    static func isConfirmationKey(_ code: UInt16, modifiers: NSEvent.ModifierFlags) -> Bool {
+        (code == UInt16(kVK_Return) || code == UInt16(kVK_ANSI_KeypadEnter)) && shortcutModifiers(modifiers).isEmpty
+    }
+
+    private func focusPointerScreen() {
+        guard let window = window as? SelectionOverlayWindow, window.isVisible,
+              !window.isKeyWindow,
+              NSApp.keyWindow == nil || NSApp.keyWindow is SelectionOverlayWindow else { return }
+        let pointer = pointerState()
+        guard pointer.buttons == 0, screen.frame.contains(pointer.location) else { return }
+        window.makeKey()
+        window.makeFirstResponder(self)
+    }
+
+    // The key window and tracking areas can both lag a fast display crossing.
+    // Recheck the physical pointer without ever forwarding a key to another screen.
+    private var activePointer: (point: CGPoint, buttons: Int)? {
+        guard !hasFinished, isPointerInsideScreen, screen.displayID != 0, !isHiddenOrHasHiddenAncestor,
+              let window, window.isVisible, window.isKeyWindow else { return nil }
+        let pointer = pointerState()
+        guard screen.frame.contains(pointer.location) else { return nil }
+        return (ScreenGeometry.screenLocalFlippedPoint(fromCocoaGlobalPoint: pointer.location, in: screen.frame),
+                pointer.buttons)
+    }
+
+    private var displayRequest: ScreenshotCaptureRequest? {
+        targetResolver.makeScreenSelection(with: CGRect(origin: .zero, size: screen.frame.size)).map {
+            .display($0)
+        }
+    }
+
+    private func confirmationRequest(revalidate: Bool) -> ScreenshotCaptureRequest? {
+        guard dragStartPoint == nil, !isSpaceHeld, let pointer = activePointer, pointer.buttons == 0 else { return nil }
+        if mode == .display { return displayRequest }
+        guard let highlightedTarget, highlightedTargetRect != nil else { return nil }
+        if revalidate {
+            // A live window may have moved or vanished since the last mouse event.
+            // Refresh the highlight, but require a new press to accept a different target.
+            targetResolver.invalidateLiveTargets()
+            updateHighlightedTarget(at: pointer.point)
+            guard highlightedTarget == self.highlightedTarget else { return nil }
+        }
+        return highlightedTarget.highlightRect.contains(pointer.point) ? highlightedTarget.captureRequest : nil
+    }
+
+    private func confirmHighlightedTarget() -> Bool {
+        guard let request = confirmationRequest(revalidate: true) else { return false }
+        submit(request)
+        return true
+    }
+
+    private func submit(_ request: ScreenshotCaptureRequest) {
+        hasFinished = true
+        loupeView.clearSample()
+        captureHandler(request)
+    }
+
+    private final class ConfirmationButton: NSView {
+        private var canvas: SelectionOverlayCanvasView? { superview as? SelectionOverlayCanvasView }
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func accessibilityLabel() -> String? {
+            guard let canvas else { return nil }
+            if canvas.mode == .display { return "截取整个屏幕，\(canvas.screen.localizedName)" }
+            guard let target = canvas.highlightedTarget else { return "暂无高亮目标" }
+            return canvas.mode == .ocr ? "提字与扫码，\(target.displayName)" : "截取，\(target.displayName)"
+        }
+
+        override func accessibilityFrame() -> NSRect {
+            guard let canvas, let window = canvas.window else { return .zero }
+            return window.convertToScreen(canvas.convert(canvas.highlightedTargetRect ?? canvas.bounds, to: nil))
+        }
+
+        override func isAccessibilityEnabled() -> Bool {
+            canvas?.confirmationRequest(revalidate: false) != nil
+        }
+
+        override func accessibilityPerformPress() -> Bool {
+            canvas?.confirmHighlightedTarget() ?? false
+        }
+    }
+
     override func keyDown(with event: NSEvent) {
-        if event.keyCode == UInt16(kVK_Escape) {
+        if Self.isCancellationKey(event.keyCode, modifiers: event.modifierFlags) {
             cancelHandler()
             return
         }
-        if event.keyCode == UInt16(kVK_Space) {
+        if Self.isConfirmationKey(event.keyCode, modifiers: event.modifierFlags) {
+            if !event.isARepeat { _ = confirmHighlightedTarget() }
+            return
+        }
+        if event.keyCode == UInt16(kVK_Space), Self.shortcutModifiers(event.modifierFlags).isEmpty {
             isSpaceHeld = true
             return
         }
-        if event.keyCode == UInt16(kVK_ANSI_C), !loupeView.isHidden,
+        if Self.isSampleKey(event.keyCode, modifiers: event.modifierFlags), !event.isARepeat,
+           activePointer != nil, !loupeView.isHidden,
            let sample = loupeView.currentSample {
             let useP3 = event.modifierFlags.contains(.shift)
             let copied = useP3 ? sample.displayP3CSSString : sample.hexString
@@ -471,9 +603,9 @@ final class SelectionOverlayCanvasView: NSView {
     }
 
     override func keyUp(with event: NSEvent) {
-        if event.keyCode == UInt16(kVK_Space) {
+        if event.keyCode == UInt16(kVK_Space), isSpaceHeld {
             isSpaceHeld = false
-            return
+            if Self.shortcutModifiers(event.modifierFlags).isEmpty { return }
         }
         super.keyUp(with: event)
     }
@@ -483,6 +615,8 @@ final class SelectionOverlayCanvasView: NSView {
     }
 
     override func mouseEntered(with event: NSEvent) {
+        guard !hasFinished else { return }
+        focusPointerScreen()
         isPointerInsideScreen = true
         startLiveEdgeAnalysis()
         let point = clampedPoint(for: event)
@@ -497,6 +631,7 @@ final class SelectionOverlayCanvasView: NSView {
 
     override func mouseExited(with event: NSEvent) {
         isPointerInsideScreen = false
+        if dragStartPoint == nil { isSpaceHeld = false }
         if liveAnalysisStarted && dragStartPoint == nil { stopEdgeAnalysis() }
         loupeView.isHidden = true
         loupeView.resetHysteresis()
@@ -556,13 +691,14 @@ final class SelectionOverlayCanvasView: NSView {
             highlightedTargetRect: highlightedTargetRect,
             isPointerInsideScreen: isPointerInsideScreen,
             snappingHint: snappingHint(for: activeSnapResult),
-            anchorPreviewPoint: previewPoint
+            anchorPreviewPoint: previewPoint,
+            bitmap: frozenImage.map { CGSize(width: $0.width, height: $0.height) }
         )
         updateLoupe()
     }
 
     private func updateLoupe() {
-        if isPointerInsideScreen, usesAreaSelection, confirmedSnapResult == nil, let pt = pointerPoint {
+        if !hasFinished, isPointerInsideScreen, usesAreaSelection, confirmedSnapResult == nil, let pt = pointerPoint {
             loupeView.update(at: pt, in: bounds, frozenImage: frozenImage)
         } else {
             loupeView.clearSample()
@@ -625,7 +761,7 @@ final class SelectionOverlayCanvasView: NSView {
     }
 
     private func refreshHoverState() {
-        let mouseLocation = NSEvent.mouseLocation
+        let mouseLocation = pointerState().location
         let isInsideCurrentScreen = screen.frame.contains(mouseLocation)
 
         switch mode {
@@ -678,6 +814,6 @@ final class SelectionOverlayCanvasView: NSView {
             return
         }
         confirmedSnapResult = EdgeSnapResult(rect: rect, edges: edges)
-        captureHandler(.area(displaySelection))
+        submit(.area(displaySelection))
     }
 }

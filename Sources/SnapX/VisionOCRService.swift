@@ -181,11 +181,13 @@ final class FloatingToastHUD {
 
     private var panel: NSPanel?
     private var dismissTask: Task<Void, Never>?
+    private var presentation: UInt64 = 0
 
     private init() {}
 
     func show(message: String, symbol: String = "checkmark.circle.fill", isWarning: Bool = false, duration: TimeInterval = 2.0) {
         dismissTask?.cancel()
+        presentation &+= 1
 
         let content = HStack(spacing: 8) {
             Image(systemName: symbol)
@@ -244,8 +246,7 @@ final class FloatingToastHUD {
             targetPanel.alphaValue = 0
             targetPanel.orderFrontRegardless()
             NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.14
-                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1, 0.3, 1)
+                AppMotion.Phase.enter.apply(to: ctx)
                 targetPanel.animator().alphaValue = 1
             }
         } else {
@@ -261,6 +262,7 @@ final class FloatingToastHUD {
     }
 
     func hideImmediately() {
+        presentation &+= 1
         dismissTask?.cancel()
         dismissTask = nil
         panel?.orderOut(nil)
@@ -272,11 +274,16 @@ final class FloatingToastHUD {
             panel.orderOut(nil)
             return
         }
+        // The panel is reused. An older completion must not dismiss a newer notice.
+        let outgoing = presentation
         NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.12
+            AppMotion.Phase.exit.apply(to: ctx)
             panel.animator().alphaValue = 0
-        }, completionHandler: { [weak panel] in
-            Task { @MainActor in panel?.orderOut(nil) }
+        }, completionHandler: { [weak self] in
+            Task { @MainActor in
+                guard let self, self.presentation == outgoing else { return }
+                self.panel?.orderOut(nil)
+            }
         })
     }
 }

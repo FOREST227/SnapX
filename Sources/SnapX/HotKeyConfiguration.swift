@@ -17,9 +17,9 @@ enum CaptureShortcutAction: String, CaseIterable, Identifiable {
         case .display:
             "全屏截图"
         case .ocrCapture:
-            "静默提字/扫码"
+            "提字与扫码"
         case .pasteToPin:
-            "剪贴板成钉"
+            "从剪贴板钉图"
         case .history:
             "截图历史"
         }

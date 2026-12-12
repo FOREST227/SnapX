@@ -4,8 +4,14 @@ import SwiftUI
 /// Native macOS 26 Liquid Glass design tokens & helpers (zero simulated glossy gradients).
 enum AppPanelStyle {
     static let width: CGFloat = 320
-    static let settingsIdealWidth: CGFloat = 668
-    static let settingsIdealHeight: CGFloat = 488
+    static let menuWidth: CGFloat = 338
+    static let canvas = Color(nsColor: NSColor(name: "SnapXCanvas") { appearance in
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            ? NSColor(srgbRed: 28.0 / 255, green: 30.0 / 255, blue: 33.0 / 255, alpha: 1)
+            : NSColor(srgbRed: 247.0 / 255, green: 248.0 / 255, blue: 247.0 / 255, alpha: 1)
+    })
+    static let settingsIdealWidth: CGFloat = 786
+    static let settingsIdealHeight: CGFloat = 506
     static let padding: CGFloat = 18
     static var accent: Color { .accentColor }
 
@@ -60,7 +66,7 @@ enum AppPanelStyle {
     static var cardSurfaceBorder: Color { Color.primary.opacity(0.10) }
 
     /// High-contrast HUD backdrop for 120Hz CALayer readouts during live pointer capture.
-    static let hudSolidNSColor = NSColor(srgbRed: 12.0 / 255, green: 18.0 / 255, blue: 28.0 / 255, alpha: 0.82)
+    static let hudSolidNSColor = NSColor(srgbRed: 12.0 / 255, green: 18.0 / 255, blue: 28.0 / 255, alpha: 1)
     static let hudSolidColor = Color(nsColor: hudSolidNSColor)
 
     // Opaque Reduce-Transparency fallback endpoints (also verified by SettingsLayoutTests contrast checks)
@@ -98,53 +104,75 @@ enum AppPanelStyle {
         cornerRadius: CGFloat = 0,
         style: NSGlassEffectView.Style = .regular
     ) -> NSView {
-        if NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency {
-            contentView.wantsLayer = true
-            contentView.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
-            return contentView
-        }
         let glassView = NSGlassEffectView(frame: contentView.frame)
         glassView.style = style
         glassView.cornerRadius = cornerRadius
         glassView.autoresizingMask = [.width, .height]
-        contentView.autoresizingMask = [.width, .height]
-        contentView.frame = glassView.bounds
-        glassView.contentView = contentView
+        glassView.contentView = PrismWindowContent(content: contentView, radius: cornerRadius)
         return glassView
     }
 }
 
-/// Critically damped utility motion timings (140–180ms entrances, 120ms exits).
+/// Use the same timing for a SwiftUI control and its AppKit host.
 enum AppMotion {
-    static func enter(_ reduceMotion: Bool) -> Animation? {
-        reduceMotion ? nil : .timingCurve(0.16, 1, 0.3, 1, duration: 0.18)
+    enum Phase: Double {
+        case enter = 0.17
+        case quick = 0.16
+        case exit = 0.12
+
+        @MainActor
+        func apply(to context: NSAnimationContext) {
+            context.duration = rawValue
+            context.timingFunction = self == .exit ? CAMediaTimingFunction(name: .easeOut)
+                : CAMediaTimingFunction(controlPoints: 0.16, 1, 0.3, 1)
+        }
+
+        func animation(_ reduceMotion: Bool) -> Animation? {
+            guard !reduceMotion else { return nil }
+            return self == .exit ? .easeOut(duration: rawValue) : .timingCurve(0.16, 1, 0.3, 1, duration: rawValue)
+        }
     }
-    static func exit(_ reduceMotion: Bool) -> Animation? {
-        reduceMotion ? nil : .easeOut(duration: 0.12)
-    }
-    static func quick(_ reduceMotion: Bool) -> Animation? {
-        reduceMotion ? nil : .timingCurve(0.16, 1, 0.3, 1, duration: 0.16)
-    }
+
+    static func enter(_ reduceMotion: Bool) -> Animation? { Phase.enter.animation(reduceMotion) }
+    static func exit(_ reduceMotion: Bool) -> Animation? { Phase.exit.animation(reduceMotion) }
+    static func quick(_ reduceMotion: Bool) -> Animation? { Phase.quick.animation(reduceMotion) }
 }
 
 /// Unified Optical Cyan selection chrome geometry shared across capture overlay and in-place editor.
 enum SelectionChromeStyle {
     static let dimOpacity: CGFloat = 0.44
-    static var frameNSColor: NSColor {
-        NSColor(name: "SnapXOpticalSelectionFrame") { appearance in
-            let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-            return isDark
-                ? NSColor(srgbRed: 56.0 / 255, green: 189.0 / 255, blue: 248.0 / 255, alpha: 1)
-                : NSColor(srgbRed: 2.0 / 255, green: 132.0 / 255, blue: 199.0 / 255, alpha: 1)
-        }
-    }
+    static let frameNSColor = NSColor(srgbRed: 46.0 / 255, green: 204.0 / 255, blue: 1, alpha: 1)
     static var frameColor: Color { Color(nsColor: frameNSColor) }
-    static let innerContrastNSColor = NSColor.white.withAlphaComponent(0.72)
+    static let innerContrastNSColor = NSColor.black.withAlphaComponent(0.65)
+    // Thin snap lines need a wider color separation from cyan than the filled success badge.
     static let snappedEdgeNSColor = NSColor(srgbRed: 0.06, green: 0.85, blue: 0.45, alpha: 1)
-    static let frameLineWidth: CGFloat = 1.6
-    static let cornerBracketWidth: CGFloat = 3.6
-    static let cornerBracketLength: CGFloat = 15.0
+    static let frameLineWidth: CGFloat = 1.5
+    static let cornerBracketWidth: CGFloat = 3
+    static let cornerBracketLength: CGFloat = 17
     static let frameCornerRadius: CGFloat = 3
+
+    static func bracketLength(for size: CGSize) -> CGFloat? {
+        let arm = min(cornerBracketLength, min(size.width, size.height) * 0.35)
+        return arm >= 4 ? arm : nil
+    }
+
+    static func addBracket(to path: CGMutablePath, at point: CGPoint, dx: CGFloat, dy: CGFloat) {
+        path.move(to: CGPoint(x: point.x, y: point.y + dy))
+        path.addLine(to: point)
+        path.addLine(to: CGPoint(x: point.x + dx, y: point.y))
+    }
+
+    static func brackets(in rect: CGRect) -> CGPath? {
+        guard let arm = bracketLength(for: rect.size) else { return nil }
+        let path = CGMutablePath()
+        for x in [rect.minX, rect.maxX] {
+            for y in [rect.minY, rect.maxY] {
+                addBracket(to: path, at: CGPoint(x: x, y: y),
+                           dx: x == rect.minX ? arm : -arm, dy: y == rect.minY ? arm : -arm)
+            }
+        }
+        return path
+    }
 }
 
 // MARK: - Pure Native macOS 26 NSGlassEffectView & SwiftUI .glassEffect Wrappers
@@ -174,10 +202,11 @@ struct NativeLiquidGlassBackdropView: NSViewRepresentable {
 struct OpticalGlassWindowBackground: View {
     var cornerRadius: CGFloat = 0
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         Group {
-            if reduceTransparency || NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency {
+            if reduceTransparency || contrast == .increased {
                 AppPanelStyle.background
             } else {
                 NativeLiquidGlassBackdropView(cornerRadius: cornerRadius, clearStyle: false)
@@ -196,33 +225,13 @@ struct NativeSwiftUIGlassSurfaceModifier: ViewModifier {
     var interactive: Bool = false
     var clearStyle: Bool = false
     var tint: Color? = nil
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-
     func body(content: Content) -> some View {
-        let isOpaque = reduceTransparency || NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
-        let usesCapsule = cornerRadius >= 100
-
-        if isOpaque {
-            if usesCapsule {
-                content
-                    .background(Color(nsColor: .windowBackgroundColor), in: Capsule())
-                    .overlay(Capsule().strokeBorder(AppPanelStyle.controlBorder, lineWidth: 1))
-            } else {
-                let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                content
-                    .background(Color(nsColor: .windowBackgroundColor), in: shape)
-                    .overlay(shape.strokeBorder(AppPanelStyle.controlBorder, lineWidth: 1))
-            }
+        let base: Glass = clearStyle ? .clear : .regular
+        let glass = base.tint(tint).interactive(interactive)
+        if cornerRadius >= 100 {
+            content.prismGlass(in: Capsule(), glass: glass)
         } else {
-            let base: Glass = clearStyle ? .clear : .regular
-            let tinted: Glass = tint != nil ? base.tint(tint) : base
-            let finalGlass: Glass = interactive ? tinted.interactive() : tinted
-
-            if usesCapsule {
-                content.glassEffect(finalGlass, in: .capsule)
-            } else {
-                content.glassEffect(finalGlass, in: .rect(cornerRadius: cornerRadius))
-            }
+            content.prismGlass(in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous), glass: glass)
         }
     }
 }
@@ -284,7 +293,7 @@ private struct PanelBackground: View {
             PanelGradient(isDark: false).opacity(scheme == .dark ? 0 : 1)
         }
         .ignoresSafeArea()
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: scheme)
+        .animation(AppMotion.enter(reduceMotion), value: scheme)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
@@ -398,6 +407,6 @@ struct MenuHoverHighlight: ViewModifier {
                     .allowsHitTesting(false)
             }
             .onHover { isHovering = $0 }
-            .animation(reduceMotion ? nil : .easeOut(duration: isHovering ? 0.12 : 0.16), value: isHovering)
+            .animation(AppMotion.exit(reduceMotion), value: isHovering)
     }
 }

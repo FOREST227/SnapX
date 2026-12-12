@@ -6,6 +6,7 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let popover = NSPopover()
     private let appState: AppState
+    private var lastHeightLimit: CGFloat?
 
     init(appState: AppState) {
         self.appState = appState
@@ -90,15 +91,22 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
 
     private func configurePopover() {
         popover.behavior = .transient
-        popover.animates = true
+        // SwiftUI owns the entrance. Synchronous dismissal keeps chrome out of the next capture.
+        popover.animates = false
         popover.delegate = self
-        popover.contentSize = CGSize(width: AppPanelStyle.width, height: 420)
+        popover.contentSize = CGSize(width: AppPanelStyle.menuWidth, height: 368)
         applyPopoverTheme()
     }
 
     private func ensurePopoverContentViewController() {
-        guard popover.contentViewController == nil else { return }
-        let hostingController = NSHostingController(rootView: MenuBarContentView(appState: appState, animatesEntrance: true))
+        let available = statusItem.button?.window?.screen?.visibleFrame.height ?? NSScreen.main?.visibleFrame.height
+        let limit = available.map { max(1, $0 - 44) }
+        guard popover.contentViewController == nil || lastHeightLimit != limit else { return }
+        lastHeightLimit = limit
+        let hostingController = NSHostingController(rootView: MenuBarContentView(
+            appState: appState, animatesEntrance: true, maximumHeight: limit
+        ))
+        hostingController.sizingOptions = [.preferredContentSize]
         hostingController.view.wantsLayer = true
         hostingController.view.layer?.backgroundColor = .clear
         popover.contentViewController = hostingController
@@ -112,8 +120,8 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
     private func showPopover() {
         guard let button = statusItem.button else { return }
 
-        ensurePopoverContentViewController()
         appState.refreshPermissionStates()
+        ensurePopoverContentViewController()
         if let contentView = popover.contentViewController?.view {
             contentView.layoutSubtreeIfNeeded()
             let fitting = contentView.fittingSize

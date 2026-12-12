@@ -40,17 +40,18 @@ final class InteractionRegressionTests: XCTestCase {
         // AppKit can consume invalidation immediately and its cached window
         // bitmap is display-profile dependent. Check the requested redraw above
         // and render the actual center into an explicitly sRGB bitmap here.
-        let output = try XCTUnwrap(CGContext(data: nil, width: 164, height: 168,
+        let output = try XCTUnwrap(CGContext(data: nil, width: Int(loupe.bounds.width), height: Int(loupe.bounds.height),
             bitsPerComponent: 8, bytesPerRow: 0, space: try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)),
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue))
-        output.translateBy(x: 0, y: 168)
+        output.translateBy(x: 0, y: loupe.bounds.height)
         output.scaleBy(x: 1, y: -1)
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = NSGraphicsContext(cgContext: output, flipped: true)
         loupe.draw(loupe.bounds)
         NSGraphicsContext.restoreGraphicsState()
         let pixels = try XCTUnwrap(output.data).assumingMemoryBound(to: UInt8.self)
-        let offset = 59 * output.bytesPerRow + 82 * 4
+        let center = OpticalLoupeView.lensRect
+        let offset = Int(center.midY) * output.bytesPerRow + Int(center.midX) * 4
         XCTAssertEqual(Array(UnsafeBufferPointer(start: pixels + offset, count: 4)), [255, 0, 0, 255])
         loupe.update(at: .init(x: 104, y: 80), in: bounds, frozenImage: red)
         XCTAssertEqual(loupe.currentSample?.pixelX, 26)

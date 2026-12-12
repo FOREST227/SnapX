@@ -57,7 +57,7 @@ enum SnapshotEvidence {
         let renderer = ImageRenderer(content: content)
         renderer.scale = 2
         let image = try XCTUnwrap(renderer.cgImage)
-        XCTAssertEqual(image.width, Int(AppPanelStyle.width * 2))
+        XCTAssertEqual(image.width, Int(AppPanelStyle.menuWidth * 2))
         try write(NSBitmapImageRep(cgImage: image), to: url, bands: [0..<0.23, 0.26..<0.60])
     }
 }

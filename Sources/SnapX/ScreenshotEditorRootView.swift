@@ -37,6 +37,8 @@ struct ScreenshotEditorRootView: View {
     @State private var draftText = ""
     @State private var isTextFieldFocused = false
     @State private var showToolShortcuts = false
+    @GestureState private var drawing = false
+    @GestureState private var cropping = false
 
     @State private var currentImageRect: CGRect
     @State private var cropDragSession: CropDragSession?
@@ -85,7 +87,7 @@ struct ScreenshotEditorRootView: View {
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            // Render fullScreenImage inside SwiftUI so macOS 26 .glassEffect capsules directly refract live screen pixels!
+            // Only the controls sample this frozen backdrop. Exports use the cropped bitmap and marks.
             if let fullImg = viewModel.cropInfo?.fullScreenImage {
                 Image(nsImage: fullImg)
                     .resizable()
@@ -120,58 +122,24 @@ struct ScreenshotEditorRootView: View {
 
             imageStage
                 .frame(width: currentImageRect.width, height: currentImageRect.height)
-                .overlay(alignment: .top) {
-                    if let toast = viewModel.toast {
-                        ToastView(message: toast.message, kind: toast.kind)
-                            .padding(.top, 12)
-                            .transition(toastTransition)
-                            .id(toast.message)
-                    }
-                }
                 .offset(x: currentImageRect.minX, y: currentImageRect.minY)
 
             if viewModel.canAdjustCrop {
                 cropHandleOverlay
             }
 
-            if showsSelectionStatusPill {
-                editorSelectionStatusPill
-                    .offset(
-                        x: min(max(displayImageRect.minX, 14), max(14, layout.screenSize.width - 340)),
-                        y: max(12, displayImageRect.minY - 38)
-                    )
-                    .allowsHitTesting(false)
-            }
+            editorReadouts.allowsHitTesting(false)
+            editorDock.disabled(viewModel.pointerInteraction != nil)
 
-            // Row 1: Primary Optical Glass Capsule Bar (0pt Y-shift invariant)
-            ScreenshotEditorToolbarView(
-                viewModel: viewModel,
-                onSelectTool: switchTool(to:),
-                onUndo: { triggerEditingAction { viewModel.undoLastAnnotation() } },
-                onRedo: { triggerEditingAction { viewModel.redoLastAnnotation() } },
-                onExtractText: { triggerEditingAction(action: onExtractText) },
-                onSave: { triggerEditingAction(action: onSave) },
-                onPin: { triggerEditingAction(action: onPin) },
-                onClose: {
-                    discardDraftText()
-                    onClose()
-                },
-                onDone: { triggerEditingAction(action: onDone) }
-            )
-            .fixedSize()
-            .frame(width: layout.toolbarRect.width, height: layout.toolbarRect.height)
-            .offset(x: layout.toolbarRect.minX, y: toolbarTop)
-
-            // Row 2: Outer-Track Secondary Parameter Capsule (Inline Colors + Contextual Sliders, matches fusion_01)
-            ScreenshotEditorSecondaryCapsuleView(
-                viewModel: viewModel,
-                hasActiveTextDraft: draftTextOrigin != nil,
-                onCommitTextDraft: commitTextDraftIfNeeded
-            )
-            .fixedSize()
-            .offset(x: layout.toolbarRect.minX, y: secondaryCapsuleTop)
-
-            if showToolShortcuts {
+            if let toast = viewModel.toast {
+                EditorToastLayout(bounds: layout.usableBounds, image: currentImageRect, dock: dockBounds,
+                                  readout: readoutFrame) {
+                    ToastView(message: toast.message, kind: toast.kind)
+                        .transition(toastTransition)
+                        .id(toast.message)
+                }
+                .allowsHitTesting(false)
+            } else if showToolShortcuts {
                 ToolShortcutsOverlay()
                     .transition(shortcutOverlayTransition)
                     .position(x: currentImageRect.midX, y: currentImageRect.midY)
@@ -181,12 +149,20 @@ struct ScreenshotEditorRootView: View {
         .background(Color.clear)
         .animation(viewModel.toast != nil ? AppMotion.enter(reduceMotion) : AppMotion.exit(reduceMotion), value: viewModel.toast)
         .animation(showToolShortcuts ? AppMotion.enter(reduceMotion) : AppMotion.exit(reduceMotion), value: showToolShortcuts)
-        .animation(AppMotion.quick(reduceMotion), value: viewModel.activeTool)
+        // GestureState resets on cancellation even when SwiftUI omits the onEnded callback.
+        .onChange(of: drawing) { _, active in
+            if !active { viewModel.endInteraction(.drawing) }
+        }
+        .onChange(of: cropping) { _, active in
+            if !active { viewModel.endInteraction(.cropping) }
+        }
+        .onChange(of: viewModel.pointerInteraction) { previous, current in
+            if previous != nil && current == nil { clearPointerDrafts() }
+        }
+        .onDisappear { viewModel.cancelInteraction() }
         .onChange(of: viewModel.activeTool) {
-            draftHighlight = nil
-            draftArrow = nil
-            draftArrowPoints = []
-            viewModel.isColorPalettePresented = false
+            clearPointerDrafts()
+            selectedTextIndex = nil
             showToolShortcuts = false
             commitTextDraftIfNeeded()
         }
@@ -216,6 +192,20 @@ struct ScreenshotEditorRootView: View {
     }
 
     // MARK: - Image Stage
+
+    private func clearPointerDrafts() {
+        draftHighlight = nil
+        draftArrow = nil
+        draftArrowPoints = []
+        draftRectangle = nil
+        draftLine = nil
+        draftPenPoints = []
+        draftMosaicPoints = []
+        draftStepCenter = nil
+        cropDragSession = nil
+        draggingTextIndex = nil
+        movedText = nil
+    }
 
     private var imageStage: some View {
         ZStack(alignment: .topLeading) {
@@ -319,60 +309,113 @@ struct ScreenshotEditorRootView: View {
 
     // MARK: - Outer-Track Two-Layer Capsule Layout & Top Status Pill
 
-    /// Main toolbar Y-coordinate is strictly anchored to layout.toolbarRect.minY (0pt jump across tool switches).
-    private var toolbarTop: CGFloat {
-        layout.toolbarRect.minY
+    /// Main toolbar Y-coordinate is strictly anchored to the crop (0pt jump across tool switches).
+    /// Re-anchor on a committed crop only. Dragging the crop handles must not move the toolbar.
+    private var toolbarRect: CGRect {
+        currentImageRect == layout.imageRect ? layout.toolbarRect
+            : ScreenshotEditorLayout.mainRow(for: currentImageRect, in: layout.usableBounds)
     }
 
-    /// Secondary capsule opens in the outer track away from the screenshot (below Row 1 by default;
-    /// above Row 1 if Row 1 is positioned above the selection or near the bottom screen edge).
-    private var secondaryCapsuleTop: CGFloat {
-        let gap = ScreenshotEditorToolbarMetrics.secondaryTrackGap
-        let subH = ScreenshotEditorToolbarMetrics.secondaryCapsuleHeight
-        let toolbarIsAboveImage = layout.toolbarRect.maxY <= currentImageRect.minY + 2
-        if toolbarIsAboveImage, toolbarTop - gap - subH >= 8 {
-            return toolbarTop - gap - subH
+    @ViewBuilder private var editorDock: some View {
+        let row = toolbarRect
+        // Row 1: Primary Optical Glass Capsule Bar (0pt Y-shift invariant)
+        ScreenshotEditorToolbarView(
+            viewModel: viewModel,
+            onSelectTool: switchTool(to:),
+            onUndo: { performHistoryAction(redo: false) },
+            onRedo: { performHistoryAction(redo: true) },
+            onExtractText: { triggerEditingAction(action: onExtractText) },
+            onSave: { triggerEditingAction(action: onSave) },
+            onPin: { triggerEditingAction(action: onPin) },
+            onClose: {
+                discardDraftText()
+                onClose()
+            },
+            onDone: { triggerEditingAction(action: onDone) },
+            availableWidth: row.width
+        )
+        .frame(width: row.width, height: row.height)
+        .offset(x: row.minX, y: row.minY)
+
+        // Row 2: Outer-Track Secondary Parameter Capsule (Inline Colors + Contextual Sliders, matches fusion_01)
+        // Secondary capsule opens in the outer track away from the screenshot (below Row 1 by default;
+        // above Row 1 if Row 1 is positioned above the selection or near the bottom screen edge).
+        let top = ScreenshotEditorLayout.parameterTop(for: row, image: currentImageRect, in: layout.usableBounds)
+        EditorParameterTrack(width: layout.usableBounds.width, tool: viewModel.activeTool, opensAbove: top < row.minY,
+                             rowOffset: row.minX - layout.usableBounds.minX) {
+            ScreenshotEditorSecondaryCapsuleView(
+                viewModel: viewModel,
+                hasActiveTextDraft: draftTextOrigin != nil,
+                onCommitTextDraft: commitTextDraftIfNeeded,
+                availableWidth: row.width,
+                opensAbove: top < row.minY
+            )
         }
-        let below = toolbarTop + layout.toolbarRect.height + gap
-        if below + subH <= layout.screenSize.height - 8 {
-            return below
-        }
-        return max(8, toolbarTop - gap - subH)
+        .animation(AppMotion.quick(reduceMotion), value: viewModel.activeTool)
+        .animation(AppMotion.quick(reduceMotion), value: viewModel.parametersExpanded)
+        .offset(x: layout.usableBounds.minX, y: top)
     }
 
-    private var showsSelectionStatusPill: Bool {
-        let toolbarOccupiesTopBand = layout.toolbarRect.maxY <= displayImageRect.minY + 4
-        return displayImageRect.minY >= 46 && !toolbarOccupiesTopBand
+    private var dockBounds: CGRect {
+        let row = toolbarRect
+        let tray = ScreenshotEditorLayout.parameterTop(for: row, image: currentImageRect, in: layout.usableBounds)
+        return row.union(CGRect(x: row.minX, y: tray, width: row.width, height: ScreenshotEditorToolbarMetrics.secondaryCapsuleHeight))
+    }
+
+    private var showsMeter: Bool {
+        displayImageRect.minY - 46 >= layout.usableBounds.minY && toolbarRect.maxY > displayImageRect.minY
+    }
+
+    private var readoutFrame: CGRect? {
+        let bounds = layout.usableBounds
+        guard showsMeter || viewModel.quickCopyResult != nil else { return nil }
+        let width = min(bounds.width, viewModel.quickCopyResult == nil || bounds.width < 640 ? 320 : 640)
+        let x = min(max(displayImageRect.minX, bounds.minX), bounds.maxX - width)
+        let y = showsMeter ? displayImageRect.minY - 46 : bounds.minY
+        var frame = CGRect(x: x, y: y, width: width, height: 34)
+        if dockBounds.intersects(frame) { frame.origin.y = bounds.maxY - frame.height }
+        return frame
+    }
+
+    @ViewBuilder private var editorReadouts: some View {
+        if let frame = readoutFrame {
+            HStack(spacing: 12) {
+                if showsMeter && (viewModel.quickCopyResult == nil || frame.width >= 640) {
+                    editorSelectionStatusPill
+                }
+                if let notice = viewModel.quickCopyResult {
+                    Label(notice.editorNotice, systemImage: notice.feedback.symbol)
+                        .font(.system(size: 13, weight: .semibold))
+                        .modifier(EditorReadoutStyle())
+                        .accessibilityIdentifier("SnapX.editor.originalCopyStatus")
+                }
+            }
+            .frame(width: frame.width, alignment: .leading)
+            .offset(x: frame.minX, y: frame.minY)
+        }
     }
 
     private var editorSelectionStatusPill: some View {
-        let ptW = Int(displayImageRect.width.rounded())
-        let ptH = Int(displayImageRect.height.rounded())
-        let pxW = Int(viewModel.image.cgImageRepresentation?.width ?? Int(viewModel.image.size.width))
-        let pxH = Int(viewModel.image.cgImageRepresentation?.height ?? Int(viewModel.image.size.height))
-        return HStack(spacing: 6) {
-            Circle()
-                .fill(AppPanelStyle.success)
-                .frame(width: 7, height: 7)
-            Text("\(ptW) × \(ptH) pt (\(pxW) × \(pxH) px)")
-                .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                .monospacedDigit()
-                .foregroundStyle(.primary)
-            Text("· 1–8 切换工具 · P 原位成钉")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(AppPanelStyle.secondaryText)
+        let pt = isCropDragging ? displayImageRect.size : viewModel.image.size
+        let px = viewModel.pixelSize(for: cropDragSession?.adjustedRect)
+        return HStack(spacing: 10) {
+            Image(systemName: "viewfinder").foregroundStyle(SelectionChromeStyle.frameColor).accessibilityHidden(true)
+            Text(verbatim: "\(Int(pt.width.rounded())) × \(Int(pt.height.rounded())) pt")
+            Rectangle().fill(.white.opacity(0.5)).frame(width: 1, height: 14)
+            Text(verbatim: "\(Int(px.width)) × \(Int(px.height)) px")
         }
-        .padding(.horizontal, 13)
-        .padding(.vertical, 6)
-        .opticalGlassSurface(cornerRadius: 999, interactive: false)
+        .font(.system(size: 13, weight: .semibold, design: .monospaced))
+        .monospacedDigit()
+        .modifier(EditorReadoutStyle())
+        .accessibilityElement(children: .combine)
     }
 
     private var toastTransition: AnyTransition {
-        reduceMotion ? .opacity : .opacity.combined(with: .offset(y: -6))
+        reduceMotion ? .identity : .asymmetric(insertion: .opacity.combined(with: .offset(y: -5)), removal: .opacity)
     }
 
     private var shortcutOverlayTransition: AnyTransition {
-        reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.97))
+        reduceMotion ? .identity : .opacity
     }
 
     // MARK: - Annotation Overlay
@@ -458,8 +501,11 @@ struct ScreenshotEditorRootView: View {
 
     private var dragGesture: some Gesture {
         DragGesture(minimumDistance: 0)
+            .updating($drawing) { _, state, _ in state = true }
             .onChanged { value in
                 guard draftTextOrigin == nil else { return }
+                viewModel.beginInteraction(.drawing)
+                guard viewModel.pointerInteraction == .drawing else { return }
 
                 let start = clampedDisplayPoint(for: value.startLocation)
                 let current = clampedDisplayPoint(for: value.location)
@@ -521,6 +567,8 @@ struct ScreenshotEditorRootView: View {
                 }
             }
             .onEnded { value in
+                guard viewModel.pointerInteraction == .drawing else { return }
+                defer { viewModel.endInteraction(.drawing) }
                 if draggingTextIndex != nil {
                     finishTextDrag()
                     return
@@ -601,6 +649,8 @@ struct ScreenshotEditorRootView: View {
             selectedTextIndex = draggingTextIndex
         }
         if let index = draggingTextIndex, case let .text(original) = viewModel.annotations[safe: index] {
+            viewModel.beginInteraction(.movingText)
+            guard viewModel.pointerInteraction == .movingText else { return }
             movedText = TextAnnotation(
                 origin: CGPoint(
                     x: max(0, min(viewModel.image.size.width - 20, original.origin.x + (current.x - start.x) / currentDisplayScale)),
@@ -618,6 +668,8 @@ struct ScreenshotEditorRootView: View {
     }
 
     private func finishTextDrag() {
+        guard viewModel.pointerInteraction == .movingText else { return }
+        defer { viewModel.endInteraction(.movingText) }
         if let index = draggingTextIndex, let movedText, viewModel.annotations.indices.contains(index) {
             viewModel.annotations[index] = .text(movedText)
         }
@@ -841,14 +893,31 @@ struct ScreenshotEditorRootView: View {
     }
 
     private func switchTool(to tool: ScreenshotEditorTool) {
-        commitTextDraftIfNeeded()
-        selectedTextIndex = nil
-        viewModel.activeTool = tool
+        guard viewModel.pointerInteraction == nil else { return }
+        if tool != viewModel.activeTool {
+            commitTextDraftIfNeeded()
+            selectedTextIndex = nil
+        }
+        showToolShortcuts = false
+        viewModel.selectTool(tool)
     }
 
     private func triggerEditingAction(action: () -> Void) {
+        guard viewModel.pointerInteraction == nil else { return }
         commitTextDraftIfNeeded()
         action()
+    }
+
+    private func performHistoryAction(redo: Bool) {
+        guard viewModel.pointerInteraction == nil else { return }
+        if draftTextOrigin != nil, viewModel.textDraftHasChanges(draftText, editing: editingTextIndex) {
+            // The text client owns its own undo stack. Never commit a pending draft as a side
+            // effect of Redo, because that would discard the existing canvas redo stack.
+            viewModel.showToast("请先完成文字输入，或按 Esc 取消输入", kind: .warning)
+            return
+        }
+        commitTextDraftIfNeeded()
+        if redo { viewModel.redoLastAnnotation() } else { viewModel.undoLastAnnotation() }
     }
 
     private func commitTextDraftIfNeeded() {
@@ -862,29 +931,12 @@ struct ScreenshotEditorRootView: View {
             viewModel.hasActiveTextDraft = false
         }
 
-        let trimmedText = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedText.isEmpty else {
-            if let index = editingTextIndex, viewModel.annotations.indices.contains(index) {
-                viewModel.annotations.remove(at: index)
-            }
-            return
-        }
-
-        let annotation = ScreenshotEditorAnnotation.text(TextAnnotation(
+        viewModel.commitText(
+            draftText,
+            editing: editingTextIndex,
             origin: displayPointToImagePoint(draftTextOrigin),
-            text: draftText,
-            color: viewModel.selectedColor,
-            fontSize: viewModel.textFontSize,
-            isBold: viewModel.textIsBold,
-            isItalic: viewModel.textIsItalic,
-            isUnderline: viewModel.textIsUnderline,
             maxWidth: max(24, min(320, currentImageRect.width - draftTextOrigin.x - 8)) / currentDisplayScale
-        ))
-        if let index = editingTextIndex, viewModel.annotations.indices.contains(index) {
-            viewModel.annotations[index] = annotation
-        } else {
-            viewModel.addAnnotation(annotation)
-        }
+        )
     }
 
     private func discardDraftText() {
@@ -910,10 +962,12 @@ struct ScreenshotEditorRootView: View {
 
     private var cropDragGesture: some Gesture {
         DragGesture(minimumDistance: 2, coordinateSpace: .local)
+            .updating($cropping) { _, state, _ in state = true }
             .onChanged { value in
+                viewModel.beginInteraction(.cropping)
+                guard viewModel.pointerInteraction == .cropping else { return }
                 let point = value.startLocation
                 if cropDragSession == nil {
-                    viewModel.cancelTextExtraction()
                     commitTextDraftIfNeeded()
                     let targetRect = displayImageRect
                     cropDragSession = CropDragSession(
@@ -937,6 +991,8 @@ struct ScreenshotEditorRootView: View {
                 cropDragSession = session
             }
             .onEnded { _ in
+                guard viewModel.pointerInteraction == .cropping else { return }
+                defer { viewModel.endInteraction(.cropping) }
                 if let finalRect = cropDragSession?.adjustedRect {
                     applyCropAdjustment(finalRect)
                     currentImageRect = finalRect
@@ -1002,5 +1058,20 @@ struct ScreenshotEditorRootView: View {
             if case .mosaic = annotation { return true }
             return false
         } || !draftMosaicPoints.isEmpty
+    }
+}
+
+private struct EditorReadoutStyle: ViewModifier {
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func body(content: Content) -> some View {
+        content
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .foregroundStyle(.white)
+            .padding(.horizontal, 14)
+            .frame(height: 34)
+            .background(Color(white: 0.09), in: Capsule())
+            .overlay(Capsule().strokeBorder(.white.opacity(contrast == .increased ? 0.65 : 0.15)))
     }
 }

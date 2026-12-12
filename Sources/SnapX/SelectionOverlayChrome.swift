@@ -1,4 +1,5 @@
 import AppKit
+import SnapXCore
 import QuartzCore
 
 final class PassthroughImageView: NSImageView {
@@ -33,6 +34,36 @@ final class PassthroughChromeView: NSView {
 }
 
 enum SelectionHintLayout {
+    /// The guidance stays anchored to the display, even when the crop changes size.
+    /// Spare space next to the meter is the last option. Never place glass on the crop.
+    static func guidance(size: CGSize, selection: CGRect, meter: CGRect, lens: CGRect?, in bounds: CGRect) -> CGPoint? {
+        let safe = bounds.insetBy(dx: 12, dy: 12)
+        guard size.width <= safe.width, size.height <= safe.height else { return nil }
+        func fits(_ origin: CGPoint) -> Bool {
+            let box = CGRect(origin: origin, size: size)
+            return safe.contains(box) && !box.intersects(selection.insetBy(dx: -6, dy: -6)) &&
+                !box.intersects(meter.insetBy(dx: -6, dy: -6)) &&
+                !(lens?.insetBy(dx: -6, dy: -6).intersects(box) ?? false)
+        }
+        let x = round(bounds.midX - size.width / 2)
+        let preferred = CGPoint(x: x, y: bounds.maxY - size.height - 28)
+        if fits(preferred) { return preferred }
+        let top = CGPoint(x: x, y: bounds.minY + 28)
+        if fits(top) { return top }
+        if let beside = hintOrigin(size: size, beside: meter, in: bounds, avoiding: lens), fits(beside) { return beside }
+        return nil
+    }
+
+    static func dimensions(_ rect: CGRect, in bounds: CGRect, bitmap: CGSize?, backingScale: CGFloat) -> String {
+        let local = rect.offsetBy(dx: -bounds.minX, dy: -bounds.minY)
+        let pixels = bitmap ?? CGSize(width: bounds.width * backingScale, height: bounds.height * backingScale)
+        let width = Int(rect.width.rounded()), height = Int(rect.height.rounded())
+        guard let crop = ImageGeometry.pixels(local, points: bounds.size, bitmap: pixels) else {
+            return "\(width) × \(height) pt"
+        }
+        return "\(width) × \(height) pt  │  \(Int(crop.width)) × \(Int(crop.height)) px"
+    }
+
     static func label(size: CGSize, near rect: CGRect, in bounds: CGRect) -> CGRect {
         let safe = bounds.insetBy(dx: min(12, bounds.width / 4), dy: min(12, bounds.height / 4))
         let width = min(size.width, safe.width)
@@ -78,9 +109,9 @@ final class FloatingPillLabelView: NSView {
     override var wantsUpdateLayer: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    private let dotLayer = CALayer()
+    private let symbol = NSImageView()
     private let textField: NSTextField
-    private let padding = CGSize(width: 12, height: 7)
+    private let padding = CGSize(width: 15, height: 9)
     private var lastText: String?
     private var lastMeasurement: String?
     private var pendingText: String?
@@ -97,7 +128,7 @@ final class FloatingPillLabelView: NSView {
 
     override init(frame frameRect: NSRect) {
         let field = NSTextField(labelWithString: "")
-        field.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .semibold)
+        field.font = NSFont.monospacedSystemFont(ofSize: 13, weight: .medium)
         field.textColor = .white
         field.lineBreakMode = .byTruncatingMiddle
         field.maximumNumberOfLines = 1
@@ -109,9 +140,10 @@ final class FloatingPillLabelView: NSView {
 
         super.init(frame: frameRect)
         wantsLayer = true
-        dotLayer.cornerRadius = 3.5
-        dotLayer.backgroundColor = NSColor(srgbRed: 56.0 / 255, green: 189.0 / 255, blue: 248.0 / 255, alpha: 1).cgColor
-        layer?.addSublayer(dotLayer)
+        symbol.image = NSImage(systemSymbolName: "viewfinder", accessibilityDescription: nil)
+        symbol.imageScaling = .scaleProportionallyUpOrDown
+        symbol.setAccessibilityElement(false)
+        addSubview(symbol)
         addSubview(field)
     }
 
@@ -125,13 +157,13 @@ final class FloatingPillLabelView: NSView {
         layer?.backgroundColor = AppPanelStyle.hudSolidNSColor.withAlphaComponent(NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency ? 1 : 0.93).cgColor
         layer?.borderWidth = 1
         layer?.borderColor = NSColor.white.withAlphaComponent(0.20).cgColor
-        dotLayer.backgroundColor = (isSnappedState
+        symbol.contentTintColor = isSnappedState
             ? NSColor(srgbRed: 52.0 / 255, green: 211.0 / 255, blue: 153.0 / 255, alpha: 1)
-            : NSColor(srgbRed: 56.0 / 255, green: 189.0 / 255, blue: 248.0 / 255, alpha: 1)).cgColor
+            : SelectionChromeStyle.frameNSColor
     }
 
     func update(text: String, isSnapped: Bool = false, near rect: CGRect, in containerBounds: CGRect, numericHint: String? = nil) {
-        let dotSpan: CGFloat = 13
+        let symbolSpan: CGFloat = 26
         if lastText != text || isSnappedState != isSnapped {
             // The digits have equal advances. Reuse the last measurement only
             // for numeric dimensions with the same suffix, prefix and length.
@@ -151,23 +183,23 @@ final class FloatingPillLabelView: NSView {
                 textField.sizeToFit()
                 cachedContentSize = textField.frame.size
                 textField.frame = CGRect(
-                    x: padding.width + dotSpan,
+                    x: padding.width + symbolSpan,
                     y: padding.height,
                     width: cachedContentSize.width,
                     height: cachedContentSize.height
                 )
             }
-            needsDisplay = true
+            if !reuse { needsDisplay = true }
         }
 
-        let width = cachedContentSize.width + padding.width * 2 + dotSpan
+        let width = cachedContentSize.width + padding.width * 2 + symbolSpan
         let height = cachedContentSize.height + padding.height * 2
-        let dotFrame = CGRect(x: padding.width, y: (height - 7) / 2, width: 7, height: 7)
-        if dotLayer.frame != dotFrame { dotLayer.frame = dotFrame }
+        let iconFrame = CGRect(x: padding.width, y: (height - 15) / 2, width: 15, height: 15)
+        if symbol.frame != iconFrame { symbol.frame = iconFrame }
 
         let nextFrame = SelectionHintLayout.label(size: CGSize(width: width, height: height),
                                                    near: rect, in: containerBounds)
-        let textWidth = max(0, nextFrame.width - padding.width * 2 - dotSpan)
+        let textWidth = max(0, nextFrame.width - padding.width * 2 - symbolSpan)
         if textField.frame.width != textWidth { textField.frame.size.width = textWidth }
         if frame != nextFrame {
             frame = nextFrame
@@ -179,64 +211,60 @@ final class FloatingPillLabelView: NSView {
     }
 }
 
+/// A single passive glass control is created for the lifetime of a drag.
+/// Keep it out of the pointer's hit-test chain and the pixel sampling path.
 final class SecondaryHintPillView: NSView {
-    override var isFlipped: Bool { true }
-    override var wantsUpdateLayer: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    private let textField: NSTextField
-    private let padding = CGSize(width: 11, height: 7)
-    private var cachedContentSize: CGSize = .zero
-
-    init(text: String) {
-        let field = NSTextField(labelWithString: text)
-        field.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
-        field.textColor = NSColor(white: 0.86, alpha: 1)
-        field.lineBreakMode = .byClipping
-        field.maximumNumberOfLines = 1
-        field.isBezeled = false
-        field.drawsBackground = false
-        field.isEditable = false
-        field.isSelectable = false
-        field.sizeToFit()
-        self.textField = field
-        self.cachedContentSize = field.frame.size
-
-        let size = CGSize(
-            width: field.frame.width + padding.width * 2,
-            height: field.frame.height + padding.height * 2
-        )
+    init(canSample: Bool, mode: CaptureSelectionMode) {
+        let row = NSStackView()
+        row.orientation = .horizontal
+        row.spacing = 15
+        row.alignment = .centerY
+        func label(_ title: String, weight: NSFont.Weight = .medium) {
+            let field = NSTextField(labelWithString: title)
+            field.font = .systemFont(ofSize: 13, weight: weight)
+            field.textColor = .labelColor
+            row.addArrangedSubview(field)
+        }
+        func divider() {
+            let line = NSBox()
+            line.boxType = .separator
+            line.widthAnchor.constraint(equalToConstant: 1).isActive = true
+            line.heightAnchor.constraint(equalToConstant: 14).isActive = true
+            row.addArrangedSubview(line)
+        }
+        label("空格  移动选区")
+        divider()
+        if canSample {
+            label("C  复制 HEX")
+            label("⇧C  复制 P3")
+            divider()
+        }
+        label(mode == .ocr ? "松手提字" : "松手确认", weight: .semibold)
+        let size = CGSize(width: ceil(row.fittingSize.width) + 38, height: 41)
         super.init(frame: CGRect(origin: .zero, size: size))
         wantsLayer = true
-        field.frame = CGRect(x: padding.width, y: padding.height, width: cachedContentSize.width, height: cachedContentSize.height)
-        addSubview(field)
+        let container = NSView(frame: bounds)
+        row.frame = CGRect(x: 19, y: 0, width: size.width - 38, height: size.height)
+        container.addSubview(row)
+        let glass = AppPanelStyle.makeWindowGlassRootView(wrapping: container, cornerRadius: size.height / 2)
+        addSubview(glass)
         isHidden = true
     }
 
     @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    override func updateLayer() {
-        layer?.cornerRadius = bounds.height / 2
-        layer?.backgroundColor = AppPanelStyle.hudSolidNSColor.withAlphaComponent(NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency ? 1 : 0.93).cgColor
-        layer?.borderWidth = 1
-        layer?.borderColor = NSColor.white.withAlphaComponent(0.16).cgColor
-    }
-
-    func position(beside primaryFrame: CGRect, in containerBounds: CGRect, avoiding lens: CGRect? = nil) {
-        guard let nextOrigin = SelectionHintLayout.hintOrigin(size: frame.size, beside: primaryFrame, in: containerBounds, avoiding: lens) else {
+    func position(for selection: CGRect?, beside meter: CGRect, in bounds: CGRect, avoiding lens: CGRect?) {
+        guard let selection,
+              let origin = SelectionHintLayout.guidance(size: frame.size, selection: selection,
+                                                        meter: meter, lens: lens, in: bounds) else {
             if !isHidden { isHidden = true }
             return
         }
-        if frame.origin != nextOrigin {
-            frame.origin = nextOrigin
-        }
-        if isHidden {
-            isHidden = false
-            needsDisplay = true
-        }
+        if frame.origin != origin { setFrameOrigin(origin) }
+        if isHidden { isHidden = false }
     }
 }
 
@@ -289,12 +317,74 @@ final class OverlayInstructionView: NSView {
     }
 }
 
+/// Each corner carries its own outline and only moves while the selection grows.
+/// A full-size selection reuses four short paths, including during translation.
+@MainActor
+final class SelectionBrackets {
+    private let corners = (0..<4).map { _ in (rim: CAShapeLayer(), stroke: CAShapeLayer()) }
+    private var armLength: CGFloat?
+    private var lastRect: CGRect?
+
+    func attach(to parent: CALayer) {
+        let extent = SelectionChromeStyle.cornerBracketLength + SelectionChromeStyle.cornerBracketWidth
+        let box = CGRect(x: -extent, y: -extent, width: 2 * extent, height: 2 * extent)
+        for (rim, stroke) in corners {
+            for layer in [rim, stroke] {
+                layer.bounds = box
+                layer.fillColor = nil
+                layer.lineCap = .round
+                layer.lineJoin = .round
+            }
+            rim.lineWidth = SelectionChromeStyle.cornerBracketWidth + 2
+            rim.strokeColor = SelectionChromeStyle.innerContrastNSColor.cgColor
+            rim.isHidden = true
+            stroke.lineWidth = SelectionChromeStyle.cornerBracketWidth
+            stroke.strokeColor = NSColor.white.cgColor
+            rim.addSublayer(stroke)
+            parent.addSublayer(rim)
+        }
+    }
+
+    func hide() {
+        guard lastRect != nil else { return }
+        lastRect = nil
+        for corner in corners { corner.rim.isHidden = true }
+    }
+
+    func place(in rect: CGRect) {
+        guard lastRect != rect else { return }
+        guard let arm = SelectionChromeStyle.bracketLength(for: rect.size) else {
+            hide()
+            return
+        }
+        if armLength != arm {
+            armLength = arm
+            for (index, corner) in corners.enumerated() {
+                let path = CGMutablePath()
+                SelectionChromeStyle.addBracket(to: path, at: .zero,
+                                                dx: index.isMultiple(of: 2) ? arm : -arm,
+                                                dy: index < 2 ? arm : -arm)
+                corner.rim.path = path
+                corner.stroke.path = path
+            }
+        }
+        if lastRect == nil {
+            for corner in corners { corner.rim.isHidden = false }
+        }
+        corners[0].rim.position = CGPoint(x: rect.minX, y: rect.minY)
+        corners[1].rim.position = CGPoint(x: rect.maxX, y: rect.minY)
+        corners[2].rim.position = CGPoint(x: rect.minX, y: rect.maxY)
+        corners[3].rim.position = CGPoint(x: rect.maxX, y: rect.maxY)
+        lastRect = rect
+    }
+}
+
 /// Manages GPU-composited solid CALayers and lightweight labels for the selection overlay.
 @MainActor
 final class SelectionChromeLayerController {
     let chromeView: PassthroughChromeView
     let floatingLabelView: FloatingPillLabelView
-    private let secondaryHintView: SecondaryHintPillView
+    private var secondaryHintView: SecondaryHintPillView?
     private let canSample: Bool
 
     private let mode: CaptureSelectionMode
@@ -305,7 +395,8 @@ final class SelectionChromeLayerController {
     private let dimRightLayer = CALayer()
     private let innerOutlineLayer = CALayer()
     private let outlineLayer = CALayer()
-    private let cornerBracketLayer = CAShapeLayer()
+    private let brackets = SelectionBrackets()
+    private let accentCGColor = SelectionChromeStyle.frameNSColor.cgColor
     private let snappedEdgeLayers: [CALayer] = (0..<4).map { _ in CALayer() }
     private let anchorHLineLayer = CALayer()
     private let anchorVLineLayer = CALayer()
@@ -319,6 +410,7 @@ final class SelectionChromeLayerController {
     private struct RenderKey: Equatable {
         let bounds: CGRect
         let scale: CGFloat
+        let bitmap: CGSize?
         let appearance: NSAppearance.Name
         let selection: EdgeSnapResult?
         let target: HighlightedCaptureTarget?
@@ -332,17 +424,14 @@ final class SelectionChromeLayerController {
     private struct Placement { let lens: CGRect? }
     private var lastPlacement: Placement?
     private var lastRender: RenderKey?
-    private var cachedAccent: CGColor?
 
     func invalidate() {
         lastRender = nil
         lastPlacement = nil
-        cachedAccent = nil
     }
 
     init(size: CGSize, mode: CaptureSelectionMode, hotKeyHint: String, canSample: Bool = true) {
         self.canSample = canSample
-        self.secondaryHintView = SecondaryHintPillView(text: canSample ? "空格移动  ·  C 复制 HEX  ·  ⇧C 复制 P3" : "按住空格移动选区")
         self.mode = mode
         self.hotKeyHint = hotKeyHint
 
@@ -362,9 +451,8 @@ final class SelectionChromeLayerController {
         hostView = parentView
         parentView.addSubview(chromeView)
         floatingLabelView.layer?.zPosition = 1
-        secondaryHintView.layer?.zPosition = 1
         parentView.addSubview(floatingLabelView)
-        parentView.addSubview(secondaryHintView)
+        if let secondaryHintView { parentView.addSubview(secondaryHintView) }
     }
 
     func render(
@@ -375,15 +463,16 @@ final class SelectionChromeLayerController {
         highlightedTargetRect: CGRect?,
         isPointerInsideScreen: Bool,
         snappingHint: String,
-        anchorPreviewPoint: CGPoint?
+        anchorPreviewPoint: CGPoint?,
+        bitmap: CGSize? = nil
     ) {
-        let backingScale = max(hostView?.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0, 1.0)
-        let key = RenderKey(bounds: bounds, scale: backingScale, appearance: appearance.name,
+        // A frozen image determines both pixel axes. Only live capture needs a display lookup.
+        let backingScale = bitmap == nil ? max(hostView?.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2, 1) : 1
+        let key = RenderKey(bounds: bounds, scale: backingScale, bitmap: bitmap, appearance: appearance.name,
                             selection: activeSnapResult, target: highlightedTarget,
                             highlight: highlightedTargetRect, inside: isPointerInsideScreen,
                             hint: snappingHint, anchor: anchorPreviewPoint)
         guard key != lastRender else { return }
-        if lastRender?.appearance != key.appearance { cachedAccent = nil }
         lastRender = key
         lastPlacement = nil
         CATransaction.begin()
@@ -402,33 +491,20 @@ final class SelectionChromeLayerController {
 
         updateDimLayers(cutoutRect: cutoutRect, in: bounds)
 
-        if cachedAccent == nil {
-            appearance.performAsCurrentDrawingAppearance {
-                self.cachedAccent = SelectionChromeStyle.frameNSColor.cgColor
-            }
-        }
-        let accentCGColor = cachedAccent ?? NSColor(srgbRed: 56.0 / 255, green: 189.0 / 255, blue: 248.0 / 255, alpha: 1).cgColor
-
         switch mode {
         case .framed, .ocr:
             if let areaRect {
                 updateOutlineLayer(
                     rect: areaRect,
                     cornerRadius: SelectionChromeStyle.frameCornerRadius,
-                    lineWidth: SelectionChromeStyle.frameLineWidth,
-                    color: accentCGColor,
-                    showsBrackets: true
+                    lineWidth: SelectionChromeStyle.frameLineWidth
                 )
                 updateSnappedEdgeLayers(for: activeSnapResult)
                 let hasSnappedEdges = !(activeSnapResult?.edges.isEmpty ?? true)
-                let ptW = Int(areaRect.width.rounded())
-                let ptH = Int(areaRect.height.rounded())
-                let pxW = Int((areaRect.width * backingScale).rounded())
-                let pxH = Int((areaRect.height * backingScale).rounded())
                 let prefix = hasSnappedEdges ? "已吸附 · " : ""
-                let pixelPart = backingScale > 1.01 ? " (\(pxW) × \(pxH) px)" : ""
+                let dimensions = SelectionHintLayout.dimensions(areaRect, in: bounds, bitmap: bitmap, backingScale: backingScale)
                 floatingLabelView.update(
-                    text: "\(prefix)\(ptW) × \(ptH) pt\(pixelPart)" + snappingHint,
+                    text: prefix + dimensions + snappingHint,
                     isSnapped: hasSnappedEdges,
                     near: areaRect,
                     in: bounds,
@@ -440,18 +516,13 @@ final class SelectionChromeLayerController {
                 updateOutlineLayer(
                     rect: highlightRect,
                     cornerRadius: 6,
-                    lineWidth: SelectionChromeStyle.frameLineWidth,
-                    color: accentCGColor,
-                    showsBrackets: true
+                    lineWidth: SelectionChromeStyle.frameLineWidth
                 )
                 hideSnappedEdgeLayers()
-                let ptW = Int(highlightedTarget.contentSize.width.rounded())
-                let ptH = Int(highlightedTarget.contentSize.height.rounded())
-                let pxW = Int((highlightedTarget.contentSize.width * backingScale).rounded())
-                let pxH = Int((highlightedTarget.contentSize.height * backingScale).rounded())
-                let pixelPart = backingScale > 1.01 ? " (\(pxW) × \(pxH) px)" : ""
+                let dimensions = SelectionHintLayout.dimensions(highlightedTarget.cropRect, in: bounds,
+                                                                bitmap: bitmap, backingScale: backingScale)
                 floatingLabelView.update(
-                    text: "\(highlightedTarget.displayName) · \(ptW) × \(ptH) pt\(pixelPart)",
+                    text: "\(highlightedTarget.displayName) · \(dimensions)",
                     isSnapped: false,
                     near: highlightRect,
                     in: bounds
@@ -463,24 +534,22 @@ final class SelectionChromeLayerController {
                 hideSnappedEdgeLayers()
                 preferredLabelFrame = nil
                 floatingLabelView.isHidden = true
-                secondaryHintView.isHidden = true
+                secondaryHintView?.isHidden = true
                 setInstructionVisible(true, in: bounds)
             }
 
         case .display:
             hideSnappedEdgeLayers()
-            secondaryHintView.isHidden = true
+            secondaryHintView?.isHidden = true
             if isPointerInsideScreen {
                 let displayHighlightRect = bounds.insetBy(dx: 8, dy: 8)
                 updateOutlineLayer(
                     rect: displayHighlightRect,
                     cornerRadius: 10,
-                    lineWidth: 2,
-                    color: accentCGColor,
-                    showsBrackets: true
+                    lineWidth: 2
                 )
                 floatingLabelView.update(
-                    text: "整个屏幕 · \(Int(bounds.width)) × \(Int(bounds.height)) pt",
+                    text: "整个屏幕 · " + SelectionHintLayout.dimensions(bounds, in: bounds, bitmap: bitmap, backingScale: backingScale),
                     isSnapped: false,
                     near: displayHighlightRect,
                     in: bounds
@@ -510,7 +579,16 @@ final class SelectionChromeLayerController {
         lastPlacement = Placement(lens: lens)
         let target = SelectionHintLayout.avoidingLens(preferredLabelFrame, lens: lens, bounds: bounds)
         if floatingLabelView.frame != target { floatingLabelView.frame = target }
-        secondaryHintView.position(beside: target, in: bounds, avoiding: lens)
+        // In a cramped viewport suppress the moving label before it hides the sample.
+        let blocked = lens.map { target.intersects($0) } ?? false
+        if floatingLabelView.isHidden != blocked { floatingLabelView.isHidden = blocked }
+        if lastRender?.selection != nil, secondaryHintView == nil, let hostView {
+            let hint = SecondaryHintPillView(canSample: canSample, mode: mode)
+            hint.layer?.zPosition = 1
+            hostView.addSubview(hint)
+            secondaryHintView = hint
+        }
+        secondaryHintView?.position(for: lastRender?.selection?.rect, beside: target, in: bounds, avoiding: lens)
     }
 
     private func configureLayers() {
@@ -530,12 +608,10 @@ final class SelectionChromeLayerController {
         outlineLayer.isHidden = true
         rootLayer.addSublayer(outlineLayer)
 
-        cornerBracketLayer.fillColor = nil
-        cornerBracketLayer.lineCap = .round
-        cornerBracketLayer.lineJoin = .round
-        cornerBracketLayer.lineWidth = SelectionChromeStyle.cornerBracketWidth
-        cornerBracketLayer.isHidden = true
-        rootLayer.addSublayer(cornerBracketLayer)
+        innerOutlineLayer.borderWidth = 1
+        innerOutlineLayer.borderColor = SelectionChromeStyle.innerContrastNSColor.cgColor
+        outlineLayer.borderColor = accentCGColor
+        brackets.attach(to: rootLayer)
 
         let snappedColor = SelectionChromeStyle.snappedEdgeNSColor.cgColor
         for layer in snappedEdgeLayers {
@@ -612,22 +688,18 @@ final class SelectionChromeLayerController {
     private func hideOutlineLayers() {
         innerOutlineLayer.isHidden = true
         outlineLayer.isHidden = true
-        cornerBracketLayer.isHidden = true
+        brackets.hide()
     }
 
     private func updateOutlineLayer(
         rect: CGRect,
         cornerRadius: CGFloat,
-        lineWidth: CGFloat,
-        color: CGColor,
-        showsBrackets: Bool
+        lineWidth: CGFloat
     ) {
         let innerRect = rect.insetBy(dx: 1, dy: 1)
         if innerRect.width > 2, innerRect.height > 2 {
             innerOutlineLayer.frame = innerRect
-            innerOutlineLayer.borderWidth = 1
             innerOutlineLayer.cornerRadius = max(1, cornerRadius - 1)
-            innerOutlineLayer.borderColor = SelectionChromeStyle.innerContrastNSColor.cgColor
             innerOutlineLayer.isHidden = false
         } else {
             innerOutlineLayer.isHidden = true
@@ -637,29 +709,9 @@ final class SelectionChromeLayerController {
         outlineLayer.frame = rect.insetBy(dx: -half, dy: -half)
         outlineLayer.borderWidth = lineWidth
         outlineLayer.cornerRadius = cornerRadius + half
-        outlineLayer.borderColor = color
         outlineLayer.isHidden = false
 
-        let arm = min(SelectionChromeStyle.cornerBracketLength, min(rect.width, rect.height) * 0.35)
-        if showsBrackets, arm >= 4 {
-            let out: CGFloat = 1.5
-            let bracketFrame = rect.insetBy(dx: -out, dy: -out)
-            let w = bracketFrame.width
-            let h = bracketFrame.height
-            if cornerBracketLayer.path == nil || cornerBracketLayer.bounds.size != bracketFrame.size {
-                let path = CGMutablePath()
-                path.move(to: CGPoint(x: 0, y: arm)); path.addLine(to: .zero); path.addLine(to: CGPoint(x: arm, y: 0))
-                path.move(to: CGPoint(x: w - arm, y: 0)); path.addLine(to: CGPoint(x: w, y: 0)); path.addLine(to: CGPoint(x: w, y: arm))
-                path.move(to: CGPoint(x: 0, y: h - arm)); path.addLine(to: CGPoint(x: 0, y: h)); path.addLine(to: CGPoint(x: arm, y: h))
-                path.move(to: CGPoint(x: w - arm, y: h)); path.addLine(to: CGPoint(x: w, y: h)); path.addLine(to: CGPoint(x: w, y: h - arm))
-                cornerBracketLayer.path = path
-            }
-            cornerBracketLayer.frame = bracketFrame
-            cornerBracketLayer.strokeColor = color
-            cornerBracketLayer.isHidden = false
-        } else {
-            cornerBracketLayer.isHidden = true
-        }
+        brackets.place(in: rect)
     }
 
     private func updateSnappedEdgeLayers(for result: EdgeSnapResult?) {

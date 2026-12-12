@@ -33,8 +33,19 @@ struct PinnedResizeEdges: OptionSet {
 }
 
 struct PinnedDragHandle: NSViewRepresentable {
-    var onTogglePassthrough: (() -> Void)? = nil
-    func makeNSView(context: Context) -> PinnedDragHandleView { PinnedDragHandleView() }
+    var passthroughActive = false
+    let onTogglePassthrough: () -> Void
+    func makeNSView(context: Context) -> PinnedDragHandleView {
+        let view = PinnedDragHandleView()
+        view.passthroughActive = passthroughActive
+        if passthroughActive {
+            view.setAccessibilityLabel("关闭鼠标穿透")
+            view.setAccessibilityHelp("双击关闭鼠标穿透，拖动移动钉图，或按住 Option 临时操作")
+        } else {
+            view.setAccessibilityLabel("钉图边框，切换鼠标穿透")
+        }
+        return view
+    }
     func updateNSView(_ view: PinnedDragHandleView, context: Context) { view.onTogglePassthrough = onTogglePassthrough }
 }
 
@@ -55,10 +66,17 @@ final class PinnedDragHandleView: NSView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override var mouseDownCanMoveWindow: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func accessibilityPerformPress() -> Bool {
+        guard let onTogglePassthrough else { return false }
+        onTogglePassthrough()
+        return true
+    }
     override func resetCursorRects() { addCursorRect(bounds, cursor: .openHand) }
     override func draw(_ dirtyRect: NSRect) {
+        // The ordinary drag surface is the rim behind the bitmap. Only a sleeping pin draws a handle.
+        guard passthroughActive else { return }
         let image = NSImage(systemSymbolName: "pin.fill", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(paletteColors: [passthroughActive ? .controlAccentColor : .labelColor]))
+            .withSymbolConfiguration(.init(paletteColors: [.controlAccentColor]))
         let rect = CGRect(x: bounds.midX - 6, y: bounds.midY - 7, width: 12, height: 14)
         image?.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
     }
@@ -69,6 +87,7 @@ final class PinnedDragHandleView: NSView {
             onTogglePassthrough?()
             return
         }
+        if passthroughActive { movementWindow = window?.parent }
         if let movementWindow, let eventWindow = window {
             dragStart = eventWindow.convertPoint(toScreen: event.locationInWindow)
             windowOrigin = movementWindow.frame.origin

@@ -26,7 +26,7 @@ enum ScreenshotEditorTool: String, CaseIterable, Identifiable {
         case .line:
             "line.diagonal"
         case .pen:
-            "pencil"
+            "pencil.tip"
         case .mosaic:
             "square.grid.3x3.fill"
         case .stepCounter:

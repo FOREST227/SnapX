@@ -4,7 +4,6 @@ import SwiftUI
 @MainActor
 final class RecognizedTextWindowController: NSWindowController, NSWindowDelegate {
     private let onClose: () -> Void
-    private let result: VisionOCRResult
 
     convenience init(text: String, onClose: @escaping () -> Void) {
         self.init(
@@ -13,19 +12,18 @@ final class RecognizedTextWindowController: NSWindowController, NSWindowDelegate
         )
     }
 
-    init(result: VisionOCRResult, onClose: @escaping () -> Void) {
+    init(result: VisionOCRResult, initialCopyStatus: OCRCopyStatus = .ready, onClose: @escaping () -> Void) {
         self.onClose = onClose
-        self.result = result
 
         let panel = NSPanel(
-            contentRect: CGRect(x: 0, y: 0, width: 620, height: 340),
+            contentRect: CGRect(origin: .zero, size: PrismPaneLayout.recognizedText.preferred),
             styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
 
         super.init(window: panel)
-        configureWindow(panel, result: result)
+        configureWindow(panel, result: result, initialCopyStatus: initialCopyStatus)
     }
 
     @available(*, unavailable)
@@ -45,11 +43,12 @@ final class RecognizedTextWindowController: NSWindowController, NSWindowDelegate
 
         if let parentWindow {
             parentWindow.addChildWindow(window, ordered: .above)
-            let origin = CGPoint(
-                x: parentWindow.frame.midX - (window.frame.width / 2),
-                y: parentWindow.frame.midY - (window.frame.height / 2)
-            )
-            window.setFrameOrigin(origin)
+            if let screen = (parentWindow.screen ?? NSScreen.main)?.visibleFrame {
+                let target = PrismPaneLayout.recognizedText.frame(near: parentWindow.frame, in: screen)
+                window.setFrame(target, display: false)
+            } else {
+                window.center()
+            }
             parentWindow.makeKey()
         } else {
             window.center()
@@ -60,29 +59,22 @@ final class RecognizedTextWindowController: NSWindowController, NSWindowDelegate
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    private func configureWindow(_ window: NSPanel, result: VisionOCRResult) {
+    private func configureWindow(_ window: NSPanel, result: VisionOCRResult, initialCopyStatus: OCRCopyStatus) {
         window.delegate = self
-        window.isReleasedWhenClosed = false
-        window.isOpaque = false
-        window.backgroundColor = .clear
         window.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1)
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        window.title = "提取到的文字"
-        window.contentMinSize = NSSize(width: 420, height: 280)
-        window.titleVisibility = .hidden
-        window.titlebarAppearsTransparent = true
-        window.titlebarSeparatorStyle = .none
         window.isFloatingPanel = true
         window.hidesOnDeactivate = false
         window.standardWindowButton(.miniaturizeButton)?.isHidden = true
         window.standardWindowButton(.zoomButton)?.isHidden = true
 
-        let host = NSHostingView(rootView: RecognizedTextView(result: result) { copied in
+        let host = NSHostingView(rootView: RecognizedTextView(result: result, initialCopyStatus: initialCopyStatus) { copied in
             ScreenshotEditorFileIO.copyTextToPasteboard(copied)
         }.ignoresSafeArea(.container, edges: .top))
+        host.sizingOptions = [.minSize]
         host.wantsLayer = true
         host.layer?.backgroundColor = .clear
-        window.contentView = AppPanelStyle.makeWindowGlassRootView(wrapping: host)
-        ThemeManager.shared.applyTheme(to: window)
+        PrismPaneLayout.recognizedText.configure(window, title: "提取到的文字",
+                                                 content: AppPanelStyle.makeWindowGlassRootView(wrapping: host))
     }
 }

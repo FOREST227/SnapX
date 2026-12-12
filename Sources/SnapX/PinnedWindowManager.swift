@@ -13,6 +13,7 @@ final class PinnedWindowManager {
     private(set) var isMousePassthroughEnabled = false
     private(set) var defaultRimStyle: PinnedStickerRimStyle = .adaptive
     private(set) var areAllHidden = false
+    private var captureActive = false
 
     private var globalFlagsMonitor: Any?
     private var localFlagsMonitor: Any?
@@ -47,6 +48,8 @@ final class PinnedWindowManager {
             }
         )
 
+        controller.setCaptureActive(captureActive)
+        controller.setOptionTemporaryWake(NSEvent.modifierFlags.contains(.option))
         controller.setMousePassthrough(isMousePassthroughEnabled)
         windowControllers.append(controller)
         installOptionWakeMonitorsIfNeeded()
@@ -71,6 +74,13 @@ final class PinnedWindowManager {
             controller.setHiddenFromDesktop(hidden || editingPin === controller)
         }
         onVisibilityChanged?(hidden)
+    }
+
+    /// Keep the reference images on screen, but remove transient controls before freezing pixels.
+    func setCaptureActive(_ active: Bool) {
+        guard captureActive != active else { return }
+        captureActive = active
+        windowControllers.forEach { $0.setCaptureActive(active) }
     }
 
     func setOpacity(_ value: Double) {

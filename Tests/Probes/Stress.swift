@@ -22,7 +22,9 @@ import CoreGraphics
                       CGPoint(x: 512, y: 600), CGPoint(x: 733, y: 300), CGPoint(x: 850, y: 610), CGPoint(x: 1024, y: 768)]
         let expected = ["#0369A1","#FFFFFF","#000000","#FEDCBA","#103254","#7698BA","#FF0000","#00FF00"]
         for scale in [1, 2] {
-            let output = bitmap(164 * scale, 168 * scale)
+            let size = OpticalLoupeView.viewSize
+            let y = Int(OpticalLoupeView.readoutRect.minY)
+            let output = bitmap(Int(size.width) * scale, Int(size.height) * scale)
             output.translateBy(x: 0, y: CGFloat(output.height))
             output.scaleBy(x: CGFloat(scale), y: -CGFloat(scale))
             let graphic = NSGraphicsContext(cgContext: output, flipped: true)
@@ -60,7 +62,8 @@ import CoreGraphics
                     loupe.draw(loupe.bounds)
                     NSGraphicsContext.restoreGraphicsState()
                     if i < 64 || i == count-1 {
-                        let readings = [ink(29..<95,125..<143),ink(122..<150,128..<141),ink(12..<152,146..<161)]
+                        let readings = [ink(40..<106, (y + 8)..<(y + 26)), ink(115..<148, (y + 11)..<(y + 26)),
+                                        ink(14..<150, (y + 33)..<(y + 49))]
                         for j in readings.indices {
                             minInk[j] = min(minInk[j],readings[j])
                             precondition(readings[j] > 5, "missing text: \(readings)")

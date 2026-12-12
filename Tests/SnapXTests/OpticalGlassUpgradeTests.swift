@@ -189,9 +189,10 @@ final class OpticalGlassUpgradeTests: XCTestCase {
 
             output.clear(loupe.bounds)
             loupe.draw(loupe.bounds)
-            XCTAssertTrue(hasText(x: 29..<95, y: 125..<143), "HEX")
-            XCTAssertTrue(hasText(x: 122..<150, y: 128..<141), "sRGB")
-            XCTAssertTrue(hasText(x: 12..<152, y: 146..<161), "Coordinates and P3 shortcut")
+            let y = Int(OpticalLoupeView.readoutRect.minY)
+            XCTAssertTrue(hasText(x: 40..<106, y: (y + 8)..<(y + 26)), "HEX")
+            XCTAssertTrue(hasText(x: 115..<148, y: (y + 11)..<(y + 26)), "sRGB")
+            XCTAssertTrue(hasText(x: 14..<150, y: (y + 33)..<(y + 49)), "Centered pixel coordinates")
         }
         loupe.update(at: .zero, in: bounds, frozenImage: nil)
         XCTAssertNil(loupe.currentSample)

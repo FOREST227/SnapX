@@ -219,7 +219,7 @@ final class SettingsLayoutTests: XCTestCase {
             host.layoutSubtreeIfNeeded()
             XCTAssertLessThanOrEqual(host.fittingSize.width, 320)
             let mainHost = NSHostingView(rootView: MenuBarContentView(appState: state).environment(\.colorScheme, colorScheme))
-            let mainWindow = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 320, height: 700),
+            let mainWindow = NSWindow(contentRect: CGRect(x: 0, y: 0, width: AppPanelStyle.menuWidth, height: 700),
                                       styleMask: [.titled], backing: .buffered, defer: false)
             mainWindow.isReleasedWhenClosed = false
             mainWindow.appearance = NSAppearance(named: appearance)
@@ -227,7 +227,7 @@ final class SettingsLayoutTests: XCTestCase {
             defer { mainWindow.close() }
             mainHost.layoutSubtreeIfNeeded()
             let mainSize = mainHost.fittingSize
-            XCTAssertLessThanOrEqual(mainSize.width, 320)
+            XCTAssertEqual(mainSize.width, AppPanelStyle.menuWidth, accuracy: 0.5)
             mainWindow.setContentSize(mainSize)
             mainHost.layoutSubtreeIfNeeded()
             try SnapshotEvidence.menu(state, scheme: colorScheme,

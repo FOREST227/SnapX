@@ -2,54 +2,6 @@ import AppKit
 import Carbon.HIToolbox
 import SwiftUI
 
-enum SettingsTabPage: String, CaseIterable, Identifiable {
-    case capture
-    case workflowAndPin
-    case shortcuts
-    case generalAndPrivacy
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .capture:
-            "截图与取色"
-        case .workflowAndPin:
-            "标注与钉图"
-        case .shortcuts:
-            "快捷键"
-        case .generalAndPrivacy:
-            "通用与隐私"
-        }
-    }
-
-    var shortTitle: String {
-        switch self {
-        case .capture:
-            "取景"
-        case .workflowAndPin:
-            "钉图"
-        case .shortcuts:
-            "快捷键"
-        case .generalAndPrivacy:
-            "通用"
-        }
-    }
-
-    var icon: String {
-        switch self {
-        case .capture:
-            "viewfinder"
-        case .workflowAndPin:
-            "macwindow.on.rectangle"
-        case .shortcuts:
-            "command"
-        case .generalAndPrivacy:
-            "checkmark.shield"
-        }
-    }
-}
-
 struct SettingsView: View {
     @ObservedObject var appState: AppState
     var windowControlsInset: CGFloat = 0
@@ -58,59 +10,58 @@ struct SettingsView: View {
     var fixedWidth: CGFloat? = AppPanelStyle.width
 
     @State private var selectedTab: SettingsTabPage = .workflowAndPin
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Namespace private var tabHighlightNamespace
 
     var body: some View {
-        VStack(spacing: 0) {
+        Group {
             if usesTabbedToolbarLayout {
-                opticalToolbarHeader
-                Rectangle()
-                    .fill(AppPanelStyle.cardSurfaceBorder)
-                    .frame(height: 1)
-            } else if windowControlsInset > 0 {
-                SettingsWindowDragArea()
-                    .frame(height: windowControlsInset)
-                    .accessibilityHidden(true)
-            }
-
-            ScrollView(.vertical) {
-                VStack(alignment: .leading, spacing: 18) {
-                    if usesTabbedToolbarLayout {
-                        switch selectedTab {
-                        case .capture:
-                            tabbedCapturePage
-                        case .workflowAndPin:
-                            tabbedWorkflowAndPinPage
-                        case .shortcuts:
-                            shortcutSection
-                        case .generalAndPrivacy:
-                            generalSection
-                            permissionSection
+                GeometryReader { geometry in
+                    let layout = SettingsPaneLayout(width: geometry.size.width)
+                    HStack(spacing: 0) {
+                        if layout.showsSidebar {
+                            SettingsSidebar(selection: $selectedTab)
                         }
-                    } else {
-                        compactStackedSettings
+                        VStack(spacing: 0) {
+                            SettingsPageHeading(selection: $selectedTab, layout: layout)
+                            pageScrollView(padding: layout.padding) {
+                                switch selectedTab {
+                                case .capture:
+                                    capturePage(twoColumns: layout.showsSidebar)
+                                case .workflowAndPin:
+                                    SettingsWorkflow(appState: appState, twoColumns: layout.showsSidebar)
+                                case .shortcuts:
+                                    shortcutSection
+                                case .generalAndPrivacy:
+                                    generalSection
+                                    permissionSection
+                                }
+                            }
+                            .id(selectedTab)
+                        }
+                        .background(AppPanelStyle.canvas)
                     }
                 }
-                .padding(.horizontal, usesTabbedToolbarLayout ? 22 : AppPanelStyle.padding)
-                .padding(.vertical, usesTabbedToolbarLayout ? 20 : AppPanelStyle.padding)
-                .background(SettingsScrollAppearance().allowsHitTesting(false).accessibilityHidden(true))
+            } else {
+                VStack(spacing: 0) {
+                    if windowControlsInset > 0 {
+                        SettingsWindowDragArea().frame(height: windowControlsInset).accessibilityHidden(true)
+                    }
+                    pageScrollView(padding: AppPanelStyle.padding) {
+                        capturePage(twoColumns: false)
+                        SettingsWorkflow(appState: appState, twoColumns: false)
+                        shortcutSection
+                        generalSection
+                        permissionSection
+                    }
+                }
+                .background(AppPanelStyle.canvas)
             }
-            .id(selectedTab)
-            .modifier(SettingsPlainScrollEdges())
-            .clipped()
         }
-        .frame(
-            minWidth: AppPanelStyle.width,
-            idealWidth: fixedWidth ?? AppPanelStyle.settingsIdealWidth,
-            maxWidth: fixedWidth ?? .infinity
-        )
-        .frame(minHeight: usesTabbedToolbarLayout ? 420 : 520, idealHeight: usesTabbedToolbarLayout ? AppPanelStyle.settingsIdealHeight : 680)
+        .frame(minWidth: AppPanelStyle.width, idealWidth: fixedWidth ?? AppPanelStyle.settingsIdealWidth,
+               maxWidth: fixedWidth ?? .infinity)
+        .frame(minHeight: usesTabbedToolbarLayout ? 420 : 520,
+               idealHeight: usesTabbedToolbarLayout ? AppPanelStyle.settingsIdealHeight : 680)
         .background {
-            if !usesGlassWindowChrome {
-                AppPanelStyle.background
-            }
+            if !usesGlassWindowChrome { AppPanelStyle.canvas }
         }
         .ignoresSafeArea(.container, edges: (usesTabbedToolbarLayout || windowControlsInset > 0) ? .top : [])
         .onAppear(perform: refreshStatus)
@@ -119,234 +70,28 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: - Top NSToolbar-Style Optical Glass Icon Tab Bar (Matches fusion_02)
-
-    private var opticalToolbarHeader: some View {
-        ZStack {
-            SettingsWindowDragArea()
-                .accessibilityHidden(true)
-
-            GlassEffectContainer(spacing: 8) {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 0) {
-                        Spacer().frame(width: 76)
-                        Spacer(minLength: 8)
-                        HStack(spacing: 6) {
-                            ForEach(SettingsTabPage.allCases) { tab in
-                                toolbarIconTabButton(tab, compact: false)
-                            }
-                        }
-                        .padding(4)
-                        .glassEffect(.clear, in: .capsule)
-                        Spacer(minLength: 8)
-                        Spacer().frame(width: 76)
-                    }
-
-                    HStack(spacing: 2) {
-                        Spacer().frame(width: 68)
-                        ForEach(SettingsTabPage.allCases) { tab in
-                            toolbarIconTabButton(tab, compact: true)
-                        }
-                        Spacer(minLength: 4)
-                    }
-                }
-            }
-            .padding(.horizontal, 8)
+    private func pageScrollView<Content: View>(padding: CGFloat, @ViewBuilder content: () -> Content) -> some View {
+        ScrollView(.vertical) {
+            VStack(alignment: .leading, spacing: 20, content: content)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, padding)
+                .padding(.top, usesTabbedToolbarLayout ? 5 : padding)
+                .padding(.bottom, padding)
+                .background(SettingsScrollAppearance().allowsHitTesting(false).accessibilityHidden(true))
         }
-        .frame(height: 64)
-        .animation(AppMotion.quick(reduceMotion), value: selectedTab)
+        .modifier(SettingsPlainScrollEdges())
+        .clipped()
     }
 
-    private func toolbarIconTabButton(_ tab: SettingsTabPage, compact: Bool) -> some View {
-        let isSelected = (selectedTab == tab)
-        return Button {
-            selectedTab = tab
-        } label: {
-            HStack(spacing: compact ? 3 : 6) {
-                Image(systemName: tab.icon)
-                    .font(.system(size: compact ? 11 : 12.5, weight: isSelected ? .bold : .medium))
-                Text(compact ? tab.shortTitle : tab.title)
-                    .font(.system(size: compact ? 10 : 12, weight: isSelected ? .semibold : .medium))
-                    .lineLimit(1)
+    @ViewBuilder
+    private func capturePage(twoColumns: Bool) -> some View {
+        SettingsSection(title: "冻结画面") {
+            SettingsChoiceList(options: CaptureTimingMode.allCases, selection: $appState.captureTimingMode,
+                               twoColumns: twoColumns) { mode in
+                (mode == .freezeFirst ? "snowflake" : "viewfinder", mode.title, mode.description)
             }
-            .foregroundStyle(isSelected ? Color.white : Color.primary)
-            .padding(.horizontal, compact ? 6 : 11)
-            .padding(.vertical, compact ? 5 : 7)
-            .background {
-                if isSelected {
-                    Capsule().fill(AppPanelStyle.opticalPrimarySolid)
-                        .matchedGeometryEffect(id: "activeSettingsTab", in: tabHighlightNamespace)
-                }
-            }
-            .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(tab.title)
-        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
-    }
-
-    // MARK: - Wide Tabbed Pages (Exact Match to fusion_02 & Scheme A)
-
-    private var tabbedCapturePage: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            SettingsSection(title: "截图触发与画面冻结", detail: "选择按下快捷键时屏幕画面的锁定方式") {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 12) {
-                        ForEach(CaptureTimingMode.allCases) { mode in
-                            CaptureTimingVisualCard(
-                                mode: mode,
-                                isSelected: appState.captureTimingMode == mode
-                            ) {
-                                appState.captureTimingMode = mode
-                            }
-                        }
-                    }
-                    VStack(spacing: 10) {
-                        ForEach(CaptureTimingMode.allCases) { mode in
-                            CaptureTimingVisualCard(
-                                mode: mode,
-                                isSelected: appState.captureTimingMode == mode
-                            ) {
-                                appState.captureTimingMode = mode
-                            }
-                        }
-                    }
-                }
-            }
-
-            loupeAndSnapSection
-        }
-    }
-
-    private var tabbedWorkflowAndPinPage: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            VStack(alignment: .leading, spacing: 0) {
-                // Row 1: Post-Capture Landing Mode (Inline Pills matching fusion_02)
-                ResponsiveInlineSettingRow(
-                    title: "截图后",
-                    subtitle: appState.postCaptureLandingMode.description
-                ) {
-                    OpticalInlinePillSelector(
-                        items: PostCaptureLandingMode.allCases,
-                        selection: $appState.postCaptureLandingMode,
-                        title: \.title
-                    )
-                    .accessibilityLabel("截图后")
-                }
-                .padding(14)
-
-                rowDivider
-
-                // Row 2: Quick Access Auto-Dismiss Delay (Inline Pills matching fusion_02)
-                ResponsiveInlineSettingRow(
-                    title: "卡片自动收起",
-                    subtitle: appState.postCaptureLandingMode == .quickAccessCard ? "悬停或拖动时暂停计时。" : "选择快捷卡片后生效。"
-                ) {
-                    OpticalInlinePillSelector(
-                        items: QuickAccessDismissDuration.allCases,
-                        selection: $appState.quickAccessDismissDuration,
-                        title: \.title
-                    )
-                    .accessibilityLabel("卡片自动收起")
-                }
-                .padding(14)
-                .disabled(appState.postCaptureLandingMode != .quickAccessCard)
-
-                rowDivider
-
-                // Row 3: Default Sticker Rim Style (Inline Pills matching fusion_02)
-                ResponsiveInlineSettingRow(
-                    title: "默认钉图边框",
-                    subtitle: "右键点击钉图可单独更改。"
-                ) {
-                    OpticalInlinePillSelector(
-                        items: PinnedStickerRimStyle.allCases,
-                        selection: $appState.pinnedStickerRimStyle,
-                        title: \.shortTitle
-                    )
-                    .accessibilityLabel("默认钉图边框")
-                }
-                .padding(14)
-            }
-            .settingsGroup()
-
-            PinStylePreview(style: appState.pinnedStickerRimStyle)
-                .padding(.horizontal, 8)
-        }
-    }
-
-    // MARK: - Compact Stacked Fallback (Preserves 320pt SettingsLayoutTests Invariants)
-
-    private var compactStackedSettings: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            SettingsSection(title: "截图与冻结时机") {
-                VStack(spacing: 0) {
-                    ForEach(CaptureTimingMode.allCases) { mode in
-                        CaptureTimingModeButton(mode: mode, isSelected: appState.captureTimingMode == mode) {
-                            appState.captureTimingMode = mode
-                        }
-                        if mode != CaptureTimingMode.allCases.last { rowDivider }
-                    }
-                }
-                .settingsGroup()
-            }
-
-            loupeAndSnapSection
-            compactWorkflowAndPinSection
-            shortcutSection
-            generalSection
-            permissionSection
-        }
-    }
-
-    private var compactWorkflowAndPinSection: some View {
-        SettingsSection(title: "标注与钉图") {
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(PostCaptureLandingMode.allCases) { mode in
-                    LandingModeOptionButton(
-                        mode: mode,
-                        isSelected: appState.postCaptureLandingMode == mode
-                    ) {
-                        appState.postCaptureLandingMode = mode
-                    }
-                    rowDivider
-                }
-
-                HStack(spacing: 12) {
-                    Text("快捷卡片延时")
-                        .font(.system(size: 13))
-                    Spacer()
-                    Picker("自动收起延时", selection: $appState.quickAccessDismissDuration) {
-                        ForEach(QuickAccessDismissDuration.allCases) { item in
-                            Text(item.title).tag(item)
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.menu)
-                    .fixedSize()
-                }
-                .padding(12)
-                .disabled(appState.postCaptureLandingMode != .quickAccessCard)
-
-                rowDivider
-
-                HStack(spacing: 12) {
-                    Text("默认钉图边框")
-                        .font(.system(size: 13))
-                    Spacer()
-                    Picker("钉图默认衬边", selection: $appState.pinnedStickerRimStyle) {
-                        ForEach(PinnedStickerRimStyle.allCases) { style in
-                            Text(style.shortTitle).tag(style)
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.menu)
-                    .fixedSize()
-                }
-                .padding(12)
-            }
-            .settingsGroup()
-        }
+        loupeAndSnapSection
     }
 
     // MARK: - Shared Sections
@@ -364,6 +109,7 @@ struct SettingsView: View {
                     }
                     Spacer(minLength: 8)
                     Toggle("启用像素取色放大镜", isOn: $appState.isOpticalLoupeEnabled)
+                        .disabled(appState.captureTimingMode != .freezeFirst)
                         .labelsHidden()
                         .toggleStyle(.switch)
                         .controlSize(.small)
@@ -552,62 +298,6 @@ struct SettingsView: View {
     }
 }
 
-/// Synthetic sample only: changing the border must never access real history.
-private struct PinStylePreview: View {
-    let style: PinnedStickerRimStyle
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private var rim: Color {
-        switch style {
-        case .adaptive: scheme == .dark ? Color(white: 0.22) : .white
-        case .porcelainLight: Color(white: 0.99)
-        case .obsidianDark: Color(white: 0.09)
-        case .frameless: .clear
-        }
-    }
-    private var preview: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: style.outerCornerRadius, style: .continuous)
-                .fill(rim)
-            ZStack {
-                LinearGradient(colors: [AppPanelStyle.opticalPrimarySolid, Color(red: 0.04, green: 0.14, blue: 0.24)],
-                               startPoint: .topLeading, endPoint: .bottomTrailing)
-                HStack(alignment: .bottom, spacing: 5) {
-                    ForEach([12, 23, 16, 29, 24, 34, 19, 27], id: \.self) { height in
-                        Capsule().fill(Color.white.opacity(0.87)).frame(width: 6, height: CGFloat(height))
-                    }
-                }
-            }
-            .clipShape(RoundedRectangle(cornerRadius: style.innerCornerRadius, style: .continuous))
-            .padding(style.rimWidth)
-        }
-        .frame(width: 140, height: 80)
-        .shadow(color: .black.opacity(0.16), radius: 5, y: 2)
-        .animation(AppMotion.quick(reduceMotion), value: style)
-        .accessibilityHidden(true)
-    }
-
-    var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 20) {
-                preview
-                VStack(alignment: .leading, spacing: 7) {
-                    Text("边框预览 · \(style.shortTitle)").font(.system(size: 13, weight: .semibold))
-                    Label("⌘ + 滚轮调节单张不透明度", systemImage: "circle.lefthalf.filled")
-                    Label("按住 ⌥ 临时操作穿透中的钉图", systemImage: "cursorarrow")
-                }
-                .font(.system(size: 12))
-                .foregroundStyle(AppPanelStyle.secondaryText)
-                .fixedSize()
-                Spacer(minLength: 0)
-            }
-            Text("⌘ + 滚轮调节不透明度。穿透时按住 ⌥ 临时操作。")
-                .panelDescription(size: 12)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-}
-
 private struct ResponsiveInlineSettingRow<Trailing: View>: View {
     let title: String
     let subtitle: String
@@ -643,59 +333,13 @@ private struct ResponsiveInlineSettingRow<Trailing: View>: View {
     }
 }
 
-private struct CaptureTimingVisualCard: View {
-    let mode: CaptureTimingMode
-    let isSelected: Bool
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 12) {
-                Image(systemName: mode == .freezeFirst ? "snowflake" : "viewfinder")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(isSelected ? .white : .secondary)
-                    .frame(width: 36, height: 36)
-                    .glassEffect(isSelected ? .regular.tint(.accentColor) : .clear, in: .rect(cornerRadius: 10))
-
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(mode == .freezeFirst ? "触发时立即冻结" : "选区确认时冻结")
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(Color.primary)
-                    Text(mode == .freezeFirst ? "适合临时菜单、悬停气泡" : "适合视频帧与实时动态内容")
-                        .panelDescription(size: 11.5)
-                        .lineLimit(2)
-                }
-
-                Spacer(minLength: 4)
-
-                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(isSelected ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.tertiary))
-            }
-            .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .glassEffect(isSelected ? .regular.tint(.accentColor.opacity(0.14)).interactive() : .clear.interactive(), in: .rect(cornerRadius: 14))
-            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
-    }
-}
-
 private struct SettingsSection<Content: View>: View {
     let title: String
-    var detail: String? = nil
     @ViewBuilder let content: () -> Content
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(title).font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
-                if let detail {
-                    Text(detail).font(.system(size: 11)).foregroundStyle(.tertiary).lineLimit(1)
-                }
-            }
-            .padding(.horizontal, 2)
+            Text(title).font(.headline).accessibilityAddTraits(.isHeader)
             content()
         }
     }
@@ -703,82 +347,9 @@ private struct SettingsSection<Content: View>: View {
 
 private extension View {
     func settingsGroup() -> some View {
-        glassEffect(.clear, in: .rect(cornerRadius: 14))
-    }
-}
-
-private struct LandingModeOptionButton: View {
-    let mode: PostCaptureLandingMode
-    let isSelected: Bool
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                    .font(.system(size: 14))
-                    .foregroundStyle(isSelected ? AnyShapeStyle(AppPanelStyle.opticalPrimarySolid) : AnyShapeStyle(.tertiary))
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(mode.title)
-                        .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
-                    Text(mode.description)
-                        .panelDescription(size: 11.5)
-                        .lineSpacing(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .topLeading)
-                }
-            }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(mode.title)
-        .accessibilityValue(isSelected ? "已选中" : "未选中")
-        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
-    }
-}
-
-private struct CaptureTimingModeButton: View {
-    let mode: CaptureTimingMode
-    let isSelected: Bool
-    let action: () -> Void
-
-    private var steps: [String] {
-        mode == .freezeFirst ? ["触发", "冻结", "框选"] : ["触发", "框选", "冻结"]
-    }
-
-    var body: some View {
-        Button(action: action) {
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                    .font(.system(size: 14))
-                    .foregroundStyle(isSelected ? AnyShapeStyle(AppPanelStyle.opticalPrimarySolid) : AnyShapeStyle(.tertiary))
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(mode.title).font(.system(size: 13, weight: isSelected ? .semibold : .regular))
-                        Spacer(minLength: 0)
-                        Text(steps.joined(separator: " → "))
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.tertiary)
-                            .accessibilityHidden(true)
-                    }
-                    Text(mode.description)
-                        .panelDescription(size: 11.5)
-                        .lineSpacing(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .topLeading)
-                }
-            }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(mode.title)
-        .accessibilityValue(isSelected ? "已选中" : "未选中")
-        .accessibilityHint(mode.description)
-        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        return background(AppPanelStyle.cardSurfaceFill, in: shape)
+            .overlay(shape.strokeBorder(AppPanelStyle.cardSurfaceBorder, lineWidth: 1).allowsHitTesting(false))
     }
 }
 
@@ -826,7 +397,7 @@ private struct PermissionSettingRow: View {
             }
             Spacer(minLength: 0)
             Button(isGranted ? "管理" : "去授权", action: openSettings)
-                .buttonStyle(.glass)
+                .buttonStyle(PanelNeutralButtonStyle())
                 .controlSize(.small)
                 .fixedSize()
                 .accessibilityLabel("在系统设置中管理\(title)权限")

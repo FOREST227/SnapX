@@ -25,16 +25,62 @@ struct SampledPixelColor: Equatable {
     }
 }
 
+/// Choose each axis independently. In the 40 pt dead zone, keep the previous
+/// side unless the screen is too small to fit the bubble on that side.
+struct LoupePlacement {
+    private(set) var left = false
+    private(set) var above = false
+
+    /// Most displays use 1:1 layout. On an unusually small surface, leave a
+    /// pointer-sized gap on at least one axis for every possible cursor location.
+    mutating func frame(at point: CGPoint, size: CGSize, in bounds: CGRect) -> CGRect {
+        let scaleX = max(0, bounds.width / 2 - 20) / size.width
+        let scaleY = max(0, bounds.height / 2 - 20) / size.height
+        let scale = min(1, max(scaleX, scaleY, 0.01), bounds.width / size.width, bounds.height / size.height)
+        let fitted = CGSize(width: size.width * scale, height: size.height * scale)
+        return CGRect(origin: origin(at: point, size: fitted, in: bounds), size: fitted)
+    }
+
+    mutating func origin(at point: CGPoint, size: CGSize, in bounds: CGRect) -> CGPoint {
+        CGPoint(x: Self.coordinate(point.x, bounds.minX, bounds.maxX, size.width, reverse: &left),
+                y: Self.coordinate(point.y, bounds.minY, bounds.maxY, size.height, reverse: &above))
+    }
+
+    private static func coordinate(_ point: CGFloat, _ lower: CGFloat, _ upper: CGFloat,
+                                   _ length: CGFloat, reverse: inout Bool) -> CGFloat {
+        let margin = min(8, max(0, (upper - lower - length) / 2))
+        let gap: CGFloat = 28
+        let needed = length + gap + margin
+        let after = upper - point
+        let before = point - lower
+        if before < needed && after < needed {
+            reverse = before > after
+        } else if before < needed || after > needed + 40 {
+            reverse = false
+        } else if after < needed {
+            reverse = true
+        }
+        let proposed = reverse ? point - gap - length : point + gap
+        return max(lower + margin, min(proposed, upper - margin - length))
+    }
+}
+
 /// High-performance 7x7 odd-grid optical pixel loupe with 40pt edge-flip hysteresis and zero CABackdropLayer cost.
 final class OpticalLoupeView: NSView {
     static let gridCount = 7
-    private static let lensDiameter: CGFloat = 112
-    private static let readoutWidth: CGFloat = 162
-    private static let readoutHeight: CGFloat = 46
-    private static let viewSize = CGSize(width: 164, height: 168)
+    static let lensRect = CGRect(x: 19, y: 4, width: 126, height: 126)
+    static let readoutRect = CGRect(x: 2, y: lensRect.maxY + 10, width: 160, height: 57)
+    static let viewSize = CGSize(width: 164, height: readoutRect.maxY + 2)
 
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    // Read the same pending pixel as drawing and copy. Publishing a new value
+    // for every pointer event would interrupt VoiceOver while the user aims.
+    override func accessibilityValue() -> Any? {
+        guard !isHidden, let sample = currentSample else { return nil }
+        return "sRGB \(sample.hexString)，像素坐标 X \(sample.pixelX)，Y \(sample.pixelY)"
+    }
 
     var isEnabled: Bool = true {
         didSet {
@@ -70,37 +116,19 @@ final class OpticalLoupeView: NSView {
     private var srgbContext: CGContext?
     private var p3Context: CGContext?
 
-    private static let domeSheen = CGGradient(
-        colorsSpace: CGColorSpace(name: CGColorSpace.sRGB),
-        colors: [
-            NSColor.white.withAlphaComponent(0.32).cgColor,
-            NSColor.white.withAlphaComponent(0.0).cgColor
-        ] as CFArray,
-        locations: [0.0, 1.0]
-    )
-
-    private static let rimGrad = CGGradient(
-        colorsSpace: CGColorSpace(name: CGColorSpace.sRGB),
-        colors: [
-            NSColor.white.withAlphaComponent(0.92).cgColor,
-            NSColor(srgbRed: 103.0 / 255, green: 212.0 / 255, blue: 255.0 / 255, alpha: 0.55).cgColor,
-            NSColor.white.withAlphaComponent(0.56).cgColor
-        ] as CFArray,
-        locations: [0.0, 0.52, 1.0]
-    )
-
-    private static let hexFont = ReadoutFont(.monospacedSystemFont(ofSize: 11.5, weight: .bold))
-    private static let badgeFont = ReadoutFont(.monospacedSystemFont(ofSize: 9, weight: .semibold))
-    private static let coordinateFont = ReadoutFont(.monospacedDigitSystemFont(ofSize: 9.5, weight: .medium))
-
-    // Edge-flip hysteresis state (prevents boundary oscillation)
-    private var flippedLeft = false
-    private var flippedAbove = false
+    private static let hexFont = ReadoutFont(.monospacedSystemFont(ofSize: 15, weight: .bold))
+    private static let badgeFont = ReadoutFont(.systemFont(ofSize: 11, weight: .semibold))
+    private static let coordinateFont = ReadoutFont(.monospacedSystemFont(ofSize: 11, weight: .medium))
+    private var placement = LoupePlacement()
 
     override init(frame frameRect: NSRect) {
         super.init(frame: CGRect(origin: frameRect.origin, size: Self.viewSize))
         wantsLayer = true
         isHidden = true
+        setAccessibilityElement(true)
+        setAccessibilityRole(.staticText)
+        setAccessibilityLabel("取色放大镜")
+        setAccessibilityHelp("按 C 复制十六进制色值，按 Shift 和 C 复制 Display P3 色值")
 
         // Both contexts outlive init; let Core Graphics own their backing stores.
         srgbContext = CGContext(
@@ -134,8 +162,7 @@ final class OpticalLoupeView: NSView {
     }
 
     func resetHysteresis() {
-        flippedLeft = false
-        flippedAbove = false
+        placement = LoupePlacement()
     }
 
     /// Returns true when the content is invalidated. Moving the lens alone does not redraw it.
@@ -163,29 +190,12 @@ final class OpticalLoupeView: NSView {
         }
 
         // 40pt dead-zone hysteresis on both axes
-        let rightSpace = containerBounds.maxX - point.x
-        if !flippedLeft && rightSpace < Self.viewSize.width + 32 {
-            flippedLeft = true
-        } else if flippedLeft && rightSpace > Self.viewSize.width + 72 {
-            flippedLeft = false
-        }
-
-        let bottomSpace = containerBounds.maxY - point.y
-        if !flippedAbove && bottomSpace < Self.viewSize.height + 32 {
-            flippedAbove = true
-        } else if flippedAbove && bottomSpace > Self.viewSize.height + 72 {
-            flippedAbove = false
-        }
-
-        let offsetX: CGFloat = flippedLeft ? -(Self.viewSize.width + 18) : 22
-        let offsetY: CGFloat = flippedAbove ? -(Self.viewSize.height + 18) : 22
-        let origin = CGPoint(
-            x: min(max(point.x + offsetX, containerBounds.minX + 8), max(containerBounds.minX + 8, containerBounds.maxX - Self.viewSize.width - 8)),
-            y: min(max(point.y + offsetY, containerBounds.minY + 8), max(containerBounds.minY + 8, containerBounds.maxY - Self.viewSize.height - 8))
-        )
-
-        if frame.origin != origin {
-            frame.origin = origin
+        let target = placement.frame(at: point, size: Self.viewSize, in: containerBounds)
+        if frame.size != target.size {
+            frame = target
+            bounds = CGRect(origin: .zero, size: Self.viewSize)
+        } else if frame.origin != target.origin {
+            setFrameOrigin(target.origin)
         }
         let newlyVisible = isHidden
         if newlyVisible { isHidden = false }
@@ -271,49 +281,34 @@ final class OpticalLoupeView: NSView {
     }
 
     private static func paintRim(in ctx: CGContext, lensRect: CGRect) {
-        // Liquid-glass diagonal specular bezel
-        ctx.setStrokeColor(NSColor(srgbRed: 8.0 / 255, green: 16.0 / 255, blue: 28.0 / 255, alpha: 0.72).cgColor)
-        ctx.setLineWidth(4.2)
-        ctx.strokeEllipse(in: lensRect.insetBy(dx: -1.4, dy: -1.4))
-
-        ctx.saveGState()
-        ctx.addEllipse(in: lensRect)
-        ctx.setLineWidth(2.0)
-        ctx.replacePathWithStrokedPath()
-        ctx.clip()
-        if let rimGrad = Self.rimGrad {
-            ctx.drawLinearGradient(
-                rimGrad,
-                start: CGPoint(x: lensRect.minX, y: lensRect.minY),
-                end: CGPoint(x: lensRect.maxX, y: lensRect.maxY),
-                options: []
-            )
-        }
-        ctx.restoreGState()
+        // Two strokes keep the rim legible against both bright and dark content.
+        ctx.setStrokeColor(NSColor.black.withAlphaComponent(0.38).cgColor)
+        ctx.setLineWidth(3.5)
+        ctx.strokeEllipse(in: lensRect)
+        ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.92).cgColor)
+        ctx.setLineWidth(2)
+        ctx.strokeEllipse(in: lensRect)
     }
 
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext, let sample = currentSample,
               let srgbContext, let gridBytes = srgbContext.data?.assumingMemoryBound(to: UInt8.self) else { return }
 
-        let lensRect = CGRect(
-            x: (bounds.width - Self.lensDiameter) / 2,
-            y: 3,
-            width: Self.lensDiameter,
-            height: Self.lensDiameter
-        )
+        let lensRect = Self.lensRect
 
         // 1. Circular 7x7 Pixel Grid
         ctx.saveGState()
         ctx.addEllipse(in: lensRect)
         ctx.clip()
 
-        let cellSize = Self.lensDiameter / CGFloat(Self.gridCount)
+        let cellSize = lensRect.width / CGFloat(Self.gridCount)
         let stride = srgbContext.bytesPerRow
         ctx.setFillColorSpace(srgbSpace)
         var rgba: [CGFloat] = [0, 0, 0, 1]
         for row in 0..<Self.gridCount {
-            let bufferRow = (Self.gridCount - 1) - row
+            // Bitmap bytes and the flipped view both start at the top. The Core Graphics
+            // destination was already converted once when the edge-clipped crop was drawn.
+            let bufferRow = row
             for col in 0..<Self.gridCount {
                 let idx = bufferRow * stride + col * 4
                 rgba[0] = CGFloat(gridBytes[idx]) / 255
@@ -331,8 +326,8 @@ final class OpticalLoupeView: NSView {
         }
 
         // Crisp 7x7 grid lines
-        ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.14).cgColor)
-        ctx.setLineWidth(0.6)
+        ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.43).cgColor)
+        ctx.setLineWidth(0.8)
         for i in 1..<Self.gridCount {
             let p = CGFloat(i) * cellSize
             ctx.move(to: CGPoint(x: lensRect.minX + p, y: lensRect.minY))
@@ -350,65 +345,41 @@ final class OpticalLoupeView: NSView {
             height: cellSize
         )
         ctx.setStrokeColor(NSColor.black.withAlphaComponent(0.75).cgColor)
-        ctx.setLineWidth(2.6)
-        ctx.stroke(centerRect.insetBy(dx: -0.8, dy: -0.8))
+        ctx.setLineWidth(4)
+        ctx.stroke(centerRect)
         ctx.setStrokeColor(NSColor.white.cgColor)
-        ctx.setLineWidth(1.7)
+        ctx.setLineWidth(1.8)
         ctx.stroke(centerRect)
 
-        // Subtle convex lens meniscus reflection at top 24% of dome (well clear of center pixel [3,3])
-        if let domeSheen = Self.domeSheen {
-            ctx.drawLinearGradient(
-                domeSheen,
-                start: CGPoint(x: lensRect.midX, y: lensRect.minY),
-                end: CGPoint(x: lensRect.midX, y: lensRect.minY + lensRect.height * 0.26),
-                options: []
-            )
-        }
+        // Preserve every sampled cell. Specular highlights stop at the rim.
         ctx.restoreGState()
-
         drawRim(in: ctx, lens: lensRect)
+        drawReadout(sample, in: ctx)
+    }
 
-        // 2. Smoked-Crystal Readout Capsule with Specular Rim
-        let pillRect = CGRect(
-            x: (bounds.width - Self.readoutWidth) / 2,
-            y: lensRect.maxY + 6,
-            width: Self.readoutWidth,
-            height: Self.readoutHeight
-        )
-        let pillPath = CGPath(roundedRect: pillRect, cornerWidth: 12, cornerHeight: 12, transform: nil)
-        ctx.setFillColor(AppPanelStyle.hudSolidNSColor.cgColor)
-        ctx.addPath(pillPath)
+    private func drawReadout(_ sample: SampledPixelColor, in ctx: CGContext) {
+        let pill = Self.readoutRect
+        let path = CGPath(roundedRect: pill, cornerWidth: 15, cornerHeight: 15, transform: nil)
+        ctx.setFillColor(NSColor(white: 0.08, alpha: 1).cgColor)
+        ctx.addPath(path)
         ctx.fillPath()
-        ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.38).cgColor)
-        ctx.setLineWidth(1.1)
-        ctx.addPath(pillPath)
+        ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.32).cgColor)
+        ctx.setLineWidth(1)
+        ctx.addPath(path)
         ctx.strokePath()
 
-        // Swatch dot + #HEX + [sRGB] badge pill
-        let dotRect = CGRect(x: pillRect.minX + 12, y: pillRect.minY + 8, width: 10, height: 10)
+        let dot = CGRect(x: pill.minX + 16, y: pill.minY + 11, width: 14, height: 14)
         ctx.setFillColor(sample.nsColor.cgColor)
-        ctx.fillEllipse(in: dotRect)
-        ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.80).cgColor)
-        ctx.setLineWidth(1)
-        ctx.strokeEllipse(in: dotRect)
-
-        Self.hexFont.draw(sample.hexString, at: CGPoint(x: dotRect.maxX + 6, y: pillRect.minY + 5),
+        ctx.fillEllipse(in: dot)
+        ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.7).cgColor)
+        ctx.strokeEllipse(in: dot)
+        Self.hexFont.draw(sample.hexString, at: CGPoint(x: dot.maxX + 8, y: pill.minY + 8),
                           color: .white, in: ctx)
-
-        // [sRGB] small badge pill on top-right
-        let badgeRect = CGRect(x: pillRect.maxX - 44, y: pillRect.minY + 6, width: 34, height: 15)
-        let badgePath = CGPath(roundedRect: badgeRect, cornerWidth: 4, cornerHeight: 4, transform: nil)
-        ctx.setFillColor(NSColor.white.withAlphaComponent(0.12).cgColor)
-        ctx.addPath(badgePath)
-        ctx.fillPath()
-        Self.badgeFont.draw("sRGB", at: CGPoint(x: badgeRect.minX + 5, y: badgeRect.minY + 1.5),
-                            color: NSColor(white: 0.85, alpha: 1), in: ctx)
-
-        // Bottom coordinate + P3 shortcut row
-        Self.coordinateFont.draw("X:\(sample.pixelX)  Y:\(sample.pixelY) · ⇧C 切 P3",
-                                 at: CGPoint(x: pillRect.minX + 12, y: pillRect.minY + 25),
-                                 color: NSColor(white: 0.76, alpha: 1), in: ctx)
+        Self.badgeFont.draw("sRGB", at: CGPoint(x: pill.maxX - 47, y: pill.minY + 11),
+                            color: NSColor(white: 0.83, alpha: 1), in: ctx)
+        Self.coordinateFont.draw("X \(sample.pixelX)   Y \(sample.pixelY)",
+                                 at: CGPoint(x: pill.midX, y: pill.minY + 33),
+                                 color: .white, in: ctx, centered: true)
     }
 }
 
@@ -441,7 +412,7 @@ private final class ReadoutFont {
         return glyph
     }
 
-    func draw(_ text: String, at origin: CGPoint, color: NSColor, in ctx: CGContext) {
+    func draw(_ text: String, at origin: CGPoint, color: NSColor, in ctx: CGContext, centered: Bool = false) {
         ctx.saveGState()
         let previousMatrix = ctx.textMatrix
         defer {
@@ -458,7 +429,7 @@ private final class ReadoutFont {
         ids.reserveCapacity(text.utf16.count)
         positions.reserveCapacity(text.utf16.count)
         var face = font as CTFont
-        var x: CGFloat = 0
+        var x: CGFloat = centered ? -floor(text.utf16.reduce(CGFloat.zero) { $0 + glyph(for: $1).advance } / 2) : 0
         for unit in text.utf16 {
             let glyph = glyph(for: unit)
             if face !== glyph.font {

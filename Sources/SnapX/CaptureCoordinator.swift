@@ -135,6 +135,7 @@ final class CaptureCoordinator {
     private var overlayWindowControllers: [SelectionOverlayWindowController] = []
     private var screenshotEditorWindowController: ScreenshotEditorWindowController?
     private var quickAccessController: QuickAccessOverlayWindowController?
+    private var restoreTextWindow: (@MainActor () -> Void)?
     private var activeSelectionMode: CaptureSelectionMode = .framed
     private var cursorIsPushed = false
     private var frozenScreenImages: [CGDirectDisplayID: CGImage] = [:]
@@ -278,6 +279,9 @@ final class CaptureCoordinator {
     }
 
     private func dismissTransientOverlaysBeforeCapture() {
+        // A rapid recapture can replace an editor before the original OCR panel has returned.
+        if restoreTextWindow == nil { restoreTextWindow = RecognizedTextPresenter.suspendForCapture() }
+        pinnedWindowManager.setCaptureActive(true)
         if let qa = quickAccessController {
             quickAccessController = nil
             qa.dismissImmediately()
@@ -296,15 +300,18 @@ final class CaptureCoordinator {
         silentOCR?.cancel()
         OutputCoordinator.shared.invalidate()
         let started = CACurrentMediaTime()
+        // Synchronously clear any transient SnapX HUDs so rapid ⌘⇧S never captures SnapX's own UI.
+        dismissTransientOverlaysBeforeCapture()
         globalEscape = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard event.keyCode == 53 else { return }
+            guard SelectionOverlayCanvasView.isCancellationKey(event.keyCode, modifiers: event.modifierFlags) else { return }
             Task { @MainActor in
                 guard self?.session.id == ticket else { return }
                 self?.cancelSelectionMode()
             }
         }
         escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard event.keyCode == 53, self?.session.id == ticket else { return event }
+            guard SelectionOverlayCanvasView.isCancellationKey(event.keyCode, modifiers: event.modifierFlags),
+                  self?.session.id == ticket else { return event }
             self?.cancelSelectionMode()
             return nil
         }
@@ -324,14 +331,9 @@ final class CaptureCoordinator {
         guard session.id == ticket, !Task.isCancelled else { return }
         activeSelectionMode = mode
 
-        // Synchronously clear any transient SnapX HUDs so rapid ⌘⇧S never captures SnapX's own UI.
-        dismissTransientOverlaysBeforeCapture()
-
         // Freeze pixels and window geometry concurrently before any overlay takes focus.
         let screens = NSScreen.screens
         let desktopTopEdge = ScreenGeometry.desktopTopEdge(screens: screens)
-        let mouseLocation = NSEvent.mouseLocation
-
         let ids = screens.map(\.displayID)
         guard Set(ids).count == ids.count, !ids.isEmpty else { cancelSelectionMode(); return }
         activeScreens = Dictionary(uniqueKeysWithValues: screens.map { ($0.displayID, ScreenSignature($0)) })
@@ -350,6 +352,7 @@ final class CaptureCoordinator {
         pushCrosshairCursor()
 
         // Present the screen containing the pointer first so the user sees the overlay immediately.
+        let mouseLocation = NSEvent.mouseLocation
         let targetScreen = screens.first { $0.frame.contains(mouseLocation) } ?? screens.first
         let orderedScreens = screens.sorted { lhs, rhs in
             (lhs === targetScreen) && (rhs !== targetScreen)
@@ -406,6 +409,7 @@ final class CaptureCoordinator {
 
     private func endSession() {
         session.end()
+        pinnedWindowManager.setCaptureActive(false)
         activeScreens.removeAll()
         work?.cancel()
         work = nil
@@ -414,7 +418,19 @@ final class CaptureCoordinator {
         if let screenObserver { NotificationCenter.default.removeObserver(screenObserver); self.screenObserver = nil }
     }
 
+    private func restoreTextWindowIfIdle() {
+        guard session.id == nil, screenshotEditorWindowController == nil else { return }
+        let restore = restoreTextWindow
+        restoreTextWindow = nil
+        restore?()
+    }
+
     func cancelSelectionMode() {
+        dismissSelectionOverlays()
+        restoreTextWindowIfIdle()
+    }
+
+    private func dismissSelectionOverlays() {
         endSession()
         overlayWindowControllers.forEach { $0.close() }
         overlayWindowControllers.removeAll()
@@ -478,7 +494,7 @@ final class CaptureCoordinator {
             return
         }
 
-        cancelSelectionMode()
+        dismissSelectionOverlays()
         presentCapturedImage(image, request: request, cropInfo: cropInfo)
     }
 
@@ -502,12 +518,14 @@ final class CaptureCoordinator {
                         FloatingToastHUD.shared.show(message: "未识别到文字或二维码", symbol: "exclamationmark.triangle.fill", isWarning: true)
                         return
                     }
-                    guard verdict == .mayWrite, PasteboardHelper.copyText(result.primaryClipboardText) else {
-                        RecognizedTextPresenter.present(result: result, parentWindow: nil)
-                        return
+                    guard let status = RecognizedTextPresenter.automaticCopyStatus(for: result, verdict: verdict, write: {
+                        PasteboardHelper.copyText($0)
+                    }) else { return }
+                    if status == .ready {
+                        FloatingToastHUD.shared.show(message: "剪贴板已变化，请手动复制", symbol: "doc.on.doc", isWarning: true)
                     }
-                    if !result.barcodes.isEmpty || presentWindowIfRich {
-                        RecognizedTextPresenter.present(result: result, parentWindow: nil)
+                    if status != .copied || !result.barcodes.isEmpty || presentWindowIfRich {
+                        RecognizedTextPresenter.present(result: result, parentWindow: nil, initialCopyStatus: status)
                     } else {
                         FloatingToastHUD.shared.show(
                             message: "已提取 \(result.lineCount) 行文字并复制到剪贴板",
@@ -531,7 +549,7 @@ final class CaptureCoordinator {
 
     private func presentQuickAccessCard(image: NSImage, sourceRect: CGRect?) {
         // Immediate clipboard write guarantees ⌘⇧S -> Release -> ⌘V muscle memory never breaks!
-        let copied = PasteboardHelper.copyImage(image)
+        var copied = PasteboardHelper.copyImage(image)
         let originalID = history.add(image)
 
         quickAccessController?.dismissImmediately()
@@ -543,13 +561,17 @@ final class CaptureCoordinator {
                 self?.pinnedWindowManager.pin(image: img, sourceRect: rect)
             },
             onAnnotate: { [weak self] img, rect in
-                self?.presentCapturedImage(img, sourceRect: rect, cropInfo: nil, existingWindow: nil, historyID: originalID)
+                self?.presentCapturedImage(img, sourceRect: rect, quickCopyResult: copied ? .copied : .failed, historyID: originalID)
             },
             onExtractText: { [weak self] img in
                 self?.performSilentOCR(on: img, presentWindowIfRich: true)
             },
             onSave: { try ScreenshotEditorFileIO.saveImageToDownloads($0) },
             copied: copied,
+            onRetryCopy: { image in
+                copied = PasteboardHelper.copyImage(image)
+                return copied
+            },
             onDismissed: { [weak self] in
                 self?.quickAccessController = nil
             }
@@ -598,6 +620,7 @@ final class CaptureCoordinator {
         _ image: NSImage,
         sourceRect: CGRect?,
         cropInfo: ScreenshotEditorCropInfo? = nil,
+        quickCopyResult: QuickAccessCopyResult? = nil,
         existingWindow: NSWindow? = nil,
         historyID: UUID? = nil,
         onFinish: ((Bool) -> Void)? = nil
@@ -614,6 +637,7 @@ final class CaptureCoordinator {
             image: image,
             sourceRect: sourceRect,
             cropInfo: cropInfo,
+            quickCopyResult: quickCopyResult,
             existingWindow: existingWindow,
             onPin: { [weak self] editedImage in
                 self?.pinnedWindowManager.pin(image: editedImage)
@@ -634,6 +658,7 @@ final class CaptureCoordinator {
             onClose: { [weak self] in
                 onFinish?(replacedPin)
                 self?.screenshotEditorWindowController = nil
+                self?.restoreTextWindowIfIdle()
             }
         )
 
@@ -720,7 +745,7 @@ enum ScreenshotCapturer {
         guard let cropRect = ImageGeometry.pixels(selection.rect, points: logical, bitmap: bitmap) else { return nil }
 
         guard let cropped = fullImage.cropping(to: cropRect) else { return nil }
-        return NSImage(cgImage: cropped, size: selection.rect.size)
+        return NSImage.screenshotCrop(cropped, pointSize: selection.rect.size)
     }
 
     @MainActor

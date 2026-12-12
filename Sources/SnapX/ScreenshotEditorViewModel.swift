@@ -23,10 +23,45 @@ struct EditorSnapshot {
 
 @MainActor
 final class ScreenshotEditorViewModel: ObservableObject {
+    enum PointerInteraction { case drawing, cropping, movingText }
+    enum OutputError: Error { case unfinishedEdit }
+
+    // Transient pixels belong to the gesture until its successful end. In particular, never
+    // publish the underlying unredacted bitmap while the preview already shows a mask.
+    @Published private(set) var pointerInteraction: PointerInteraction?
+
+    func beginInteraction(_ kind: PointerInteraction) {
+        guard pointerInteraction == nil else { return }
+        pointerInteraction = kind
+        if isExtractingText { cancelTextExtraction() }
+    }
+
+    func endInteraction(_ kind: PointerInteraction) {
+        guard pointerInteraction == kind else { return }
+        pointerInteraction = nil
+    }
+
+    func cancelInteraction() {
+        if let pointerInteraction { endInteraction(pointerInteraction) }
+    }
+
     @Published var image: NSImage
     @Published var pixelatedPreviewImage: NSImage?
 
     let cropInfo: ScreenshotEditorCropInfo?
+    let quickCopyResult: QuickAccessCopyResult?
+
+    @Published var parametersExpanded = true
+
+    func selectTool(_ tool: ScreenshotEditorTool) {
+        guard pointerInteraction == nil else { return }
+        if activeTool == tool {
+            parametersExpanded.toggle()
+        } else {
+            activeTool = tool
+            parametersExpanded = true
+        }
+    }
 
     @Published var activeTool: ScreenshotEditorTool = .rectangle {
         didSet {
@@ -108,7 +143,6 @@ final class ScreenshotEditorViewModel: ObservableObject {
     var isExtractingText: Bool { ocrScan != nil }
     @Published var toast: ToastState?
     @Published var hasActiveTextDraft = false
-    @Published var isColorPalettePresented = false
 
     private var toastDismissTask: Task<Void, Never>?
     private var previewTask: Task<Void, Never>?
@@ -118,11 +152,13 @@ final class ScreenshotEditorViewModel: ObservableObject {
     init(
         image: NSImage,
         cropInfo: ScreenshotEditorCropInfo? = nil,
+        quickCopyResult: QuickAccessCopyResult? = nil,
         previewGenerator: @escaping @Sendable (NSImage) -> NSImage? = { ScreenshotEditorRenderer.makePixelatedPreviewImage(for: $0) }
     ) {
         self.previewGenerator = previewGenerator
         self.image = image
         self.cropInfo = cropInfo
+        self.quickCopyResult = quickCopyResult
         pixelatedPreviewImage = nil
     }
 
@@ -141,9 +177,17 @@ final class ScreenshotEditorViewModel: ObservableObject {
         }
     }
 
-    var canUndo: Bool { !undoStack.isEmpty }
-    var canRedo: Bool { !redoStack.isEmpty }
+    var canUndo: Bool { pointerInteraction == nil && !undoStack.isEmpty }
+    var canRedo: Bool { pointerInteraction == nil && !redoStack.isEmpty }
     var canAdjustCrop: Bool { cropInfo != nil }
+
+    // Read the bitmap dimensions without rasterizing the image on each pointer event.
+    func pixelSize(for proposedCrop: CGRect? = nil) -> CGSize {
+        if let crop = proposedCrop, let original = cropInfo?.fullScreenImage {
+            return ImageGeometry.pixels(crop, points: original.size, bitmap: original.screenshotPixelSize)?.size ?? .zero
+        }
+        return image.screenshotPixelSize
+    }
 
     var nextStepNumber: Int { stepCount + 1 }
 
@@ -158,6 +202,36 @@ final class ScreenshotEditorViewModel: ObservableObject {
     func addAnnotation(_ annotation: ScreenshotEditorAnnotation) {
         if !redoStack.isEmpty { redoStack.removeAll() }
         appendMark(annotation)
+    }
+
+    /// Reopening an existing label is not an edit. Preserve its wrapping, exact origin and ID
+    /// until the text or formatting actually changes, even when the canvas is scaled.
+    func textDraftHasChanges(_ text: String, editing index: Int?) -> Bool {
+        guard let index, marks.indices.contains(index), case let .text(original) = marks[index] else {
+            return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        return original.text != text || original.color != selectedColor || original.fontSize != textFontSize ||
+            original.isBold != textIsBold || original.isItalic != textIsItalic || original.isUnderline != textIsUnderline
+    }
+
+    func commitText(_ text: String, editing index: Int?, origin: CGPoint, maxWidth: CGFloat) {
+        guard textDraftHasChanges(text, editing: index) else { return }
+        let original: TextAnnotation?
+        if let index {
+            guard marks.indices.contains(index), case let .text(label) = marks[index] else { return }
+            if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                annotations.remove(at: index)
+                return
+            }
+            original = label
+        } else {
+            original = nil
+        }
+        let label = TextAnnotation(origin: original?.origin ?? origin, text: text, color: selectedColor,
+                                   fontSize: textFontSize, isBold: textIsBold, isItalic: textIsItalic,
+                                   isUnderline: textIsUnderline, maxWidth: original == nil ? maxWidth : original?.maxWidth)
+        if let index { annotations[index] = .text(label) }
+        else { addAnnotation(.text(label)) }
     }
 
     private func appendMark(_ annotation: ScreenshotEditorAnnotation) {
@@ -193,7 +267,7 @@ final class ScreenshotEditorViewModel: ObservableObject {
     }
 
     func undoLastAnnotation() {
-        guard let change = undoStack.popLast() else { return }
+        guard canUndo, let change = undoStack.popLast() else { return }
         switch change {
         case .append(let id):
             let annotation = marks.removeLast()
@@ -208,7 +282,7 @@ final class ScreenshotEditorViewModel: ObservableObject {
     }
 
     func redoLastAnnotation() {
-        guard let change = redoStack.popLast() else { return }
+        guard canRedo, let change = redoStack.popLast() else { return }
         switch change {
         case .append(let mark): appendMark(mark)
         case .snapshot(let next):
@@ -235,7 +309,8 @@ final class ScreenshotEditorViewModel: ObservableObject {
     }
 
     func renderedImage() throws -> NSImage {
-        try ScreenshotEditorRenderer.render(image: image, annotations: annotations)
+        guard pointerInteraction == nil, !hasActiveTextDraft else { throw OutputError.unfinishedEdit }
+        return try ScreenshotEditorRenderer.render(image: image, annotations: annotations)
     }
 
     func beginTextExtraction() -> UUID {
@@ -266,7 +341,7 @@ final class ScreenshotEditorViewModel: ObservableObject {
               let croppedCG = fullCG.cropping(to: pixelRect) else { return }
 
         let editorCropRectBeforeChange = editorCropRect.isEmpty ? nil : editorCropRect
-        let newImage = NSImage(cgImage: croppedCG, size: newRect.size)
+        let newImage = NSImage.screenshotCrop(croppedCG, pointSize: newRect.size)
         undoStack.append(snapshot(crop: oldRect))
         if !redoStack.isEmpty { redoStack.removeAll() }
         cancelTextExtraction()

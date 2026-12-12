@@ -54,7 +54,7 @@ struct WindowCaptureInfoSnapshot: Sendable, Equatable {
 
 struct HighlightedCaptureTarget: Equatable {
     let highlightRect: CGRect
-    let contentSize: CGSize
+    let cropRect: CGRect
     let displayName: String
     let captureRequest: ScreenshotCaptureRequest
 }
@@ -159,7 +159,7 @@ final class WindowTargetResolver {
             )
             targets.append(HighlightedCaptureTarget(
                 highlightRect: localRect.integral,
-                contentSize: selection.bounds.size,
+                cropRect: selection.bounds.offsetBy(dx: -displayBounds.minX, dy: -displayBounds.minY),
                 displayName: selection.displayName,
                 captureRequest: .window(selection)
             ))
@@ -174,7 +174,7 @@ final class WindowTargetResolver {
            let selection = makeScreenSelection(with: menuBarRect) {
             return HighlightedCaptureTarget(
                 highlightRect: menuBarRect.integral,
-                contentSize: menuBarRect.size,
+                cropRect: menuBarRect,
                 displayName: "菜单栏",
                 captureRequest: .area(selection)
             )
@@ -185,7 +185,7 @@ final class WindowTargetResolver {
            let selection = makeScreenSelection(with: dockRect) {
             return HighlightedCaptureTarget(
                 highlightRect: dockRect.integral,
-                contentSize: dockRect.size,
+                cropRect: dockRect,
                 displayName: Self.resolveDockDisplayName(),
                 captureRequest: .area(selection)
             )
