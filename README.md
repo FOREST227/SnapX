@@ -16,8 +16,8 @@ SnapX 是一款常驻 Mac 菜单栏的截图工具。按下 **⌘⇧S**，拖动
 如果只是想顺手截张图，可以把菜单里的「截图后」改为「松手即复制原图」。屏幕角落会留下一张快捷卡片，方便你稍后标注、取字、钉图或保存。
 
 <p align="center">
-  <img src="docs/images/editor-preview-bc0f854d.png" width="880" alt="SnapX 原地标注界面">
-  <br><sub>原地标注 · 预览图来自较早版本。当前分支采用 Liquid Glass 界面，公开下载版可能有所不同。</sub>
+  <img src="docs/images/prism-editor.png" width="880" alt="SnapX 原地标注界面">
+  <br><sub>原地标注 · 用序号和箭头指出画面中的重点。公开下载版的界面可能有所不同。</sub>
 </p>
 
 ## 用 SnapX 做什么？
@@ -32,23 +32,20 @@ SnapX 是一款常驻 Mac 菜单栏的截图工具。按下 **⌘⇧S**，拖动
 
 遇到选不中的报错、扫描件或演示文稿，按 **⌘⇧O** 框住内容。SnapX 在本机识别简体中文、繁体中文和英文，也能读取二维码和条形码。复制代码时可以保留换行，整理文章时可以合并段落。
 
+<p align="center"><img src="docs/images/prism-ocr.png" width="520" alt="提取文字后，选择保留换行或合并段落"></p>
+
 ### 把参考资料留在眼前
 
 看着设计稿调整界面，或对照表格填写数据时，在标注界面按 **P**，截图就会钉在原位。滚轮或双指捏合可放大细节，按住 **⌥** 拖动图片可以挪开它。已经复制好的图片、文字和十六进制色值，也能直接从剪贴板钉到桌面。
+
+![钉在桌面上的参考图与浮动操作栏](docs/images/prism-pin.png)
 
 ### 取一个颜色，找回一张截图
 
 - **取色**：开启「触发时冻结」和「取色放大镜」，对准像素按 **C** 复制 HEX 色值，按 **⇧C** 复制 Display P3 色值。
 - **历史**：刚复制了别的内容？按 **⌘⇧H** 打开最近的截图，按名称、日期、时间或尺寸搜索，找到后可以重新取字或钉图。
 
-<details>
-<summary>查看桌面钉图与截图历史（早期版本）</summary>
-
-![桌面钉图](docs/images/pinned-preview.png)
-
-![截图历史](docs/images/history-preview.png)
-
-</details>
+![在截图历史中浏览缩略图和查看大图](docs/images/prism-history.png)
 
 ## 快速上手
 
